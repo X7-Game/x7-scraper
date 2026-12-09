@@ -228,6 +228,12 @@ impl Client {
         })
     }
 
+    /// A user is signed in: ssuserInfos needs one (without, ScreenScraper
+    /// answers with a login error).
+    pub fn signed_in(&self) -> bool {
+        self.user.is_some()
+    }
+
     /// pace the API calls: at most one per interval, across all workers
     pub fn set_rate(&self, per_minute: u64, threads: u32) {
         let base = if per_minute > 0 {

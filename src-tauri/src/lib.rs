@@ -106,6 +106,9 @@ fn set_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Result<Sett
 #[tauri::command]
 async fn account(state: State<'_, AppState>) -> Result<ss::UserInfo, String> {
     let client = state.client(None)?;
+    if !client.signed_in() {
+        return Err("Not signed in".into());
+    }
     client.user_info().await.map_err(|e| e.to_string())
 }
 

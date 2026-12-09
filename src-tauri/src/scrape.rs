@@ -399,9 +399,16 @@ pub async fn run(
         return;
     }
 
-    // the account: the threads and the pace it may use
+    // the account: the threads and the pace it may use. Without one,
+    // ScreenScraper's anonymous pace: one thread, the default interval
+    // (ssuserInfos needs a signed-in user).
     let mut threads = 1u32;
-    match client.user_info().await {
+    let account = if client.signed_in() {
+        client.user_info().await
+    } else {
+        Err(SsError::Other("not signed in".into()))
+    };
+    match account {
         Ok(u) => {
             if u.max_requests_per_day > 0 && u.requests_today >= u.max_requests_per_day {
                 fin.message = Some("Your ScreenScraper quota for today is used up. Try again tomorrow.".into());
