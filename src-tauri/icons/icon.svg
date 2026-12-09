@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- X7 Game Scraper: a cartridge with its sticker and a magnifying
+       glass, in the X7 Game frontend's colours. An original drawing. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2B1C4E"/>
+      <stop offset="0.31" stop-color="#6E3A78"/>
+      <stop offset="0.62" stop-color="#C9706A"/>
+      <stop offset="1" stop-color="#C9706A"/>
+    </linearGradient>
+    <clipPath id="label">
+      <rect x="256" y="318" width="400" height="300" rx="22"/>
+    </clipPath>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="220" fill="#4A41AD"/>
+  <!-- the cartridge -->
+  <path fill="#B5B6E7" d="M236 150 H676 A40 40 0 0 1 716 190 V214 H748 A20 20 0 0 1 768 234 V814 A50 50 0 0 1 718 864 H194 A50 50 0 0 1 144 814 V234 A20 20 0 0 1 164 214 H196 V190 A40 40 0 0 1 236 150 Z"/>
+  <rect x="262" y="196" width="388" height="16" rx="8" fill="#9C9AD6"/>
+  <rect x="262" y="238" width="388" height="16" rx="8" fill="#9C9AD6"/>
+  <rect x="226" y="694" width="460" height="16" rx="8" fill="#9C9AD6"/>
+  <rect x="226" y="736" width="460" height="16" rx="8" fill="#9C9AD6"/>
+  <!-- the sticker: the frontend's sunset -->
+  <rect x="236" y="298" width="440" height="340" rx="30" fill="#FFFFFF"/>
+  <g clip-path="url(#label)">
+    <rect x="256" y="318" width="400" height="300" fill="url(#sky)"/>
+    <circle cx="504" cy="474" r="40" fill="#E5B54C"/>
+    <path fill="#4B2B60" d="M256 520 C320 490 380 500 440 528 C510 560 580 500 656 512 V618 H256 Z"/>
+    <path fill="#231533" d="M256 560 C330 540 400 574 470 566 C540 558 600 540 656 552 V618 H256 Z"/>
+    <rect x="304" y="350" width="304" height="34" rx="6" fill="#D8D4CC" stroke="#1A1424" stroke-width="5"/>
+  </g>
+  <!-- the magnifying glass -->
+  <path fill="#4A41AD" d="M846 916 L726 796 A190 190 0 1 1 796 726 L916 846 A50 50 0 0 1 846 916 Z"/>
+  <circle cx="640" cy="640" r="150" fill="#FFFFFF"/>
+  <circle cx="640" cy="640" r="104" fill="#B5B6E7"/>
+  <path fill="#FFFFFF" d="M770 818 L818 770 L900 852 A34 34 0 0 1 852 900 Z"/>
+  <circle cx="640" cy="640" r="104" fill="none" stroke="#4A41AD" stroke-width="8"/>
+  <path fill="#FFFFFF" fill-opacity="0.85" d="M576 600 A80 80 0 0 1 620 556 L630 578 A56 56 0 0 0 598 610 Z"/>
+</svg>

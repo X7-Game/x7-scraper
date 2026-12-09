@@ -1,0 +1,5 @@
+# LF everywhere: the model files are parsed as text, on every system
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

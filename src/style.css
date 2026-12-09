@@ -1,0 +1,178 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The X7 Game frontend's look (x7-frontend main.c), at its 640x480
+ * coordinates; the stage is scaled to the window. The colours are the
+ * frontend's, as the console shows them in RGB565. */
+
+:root {
+  --white: #ffffff;
+  --black: #000000;
+  --accent: #4a41ad; /* C_ACCENT RGB(0x4F, 0x43, 0xAE) */
+  --trig: #b5b6e7; /* C_TRIG RGB(0xB5, 0xB6, 0xE4) */
+  --grey: #dedbde; /* C_GREY RGB(0xD9, 0xD9, 0xD9) */
+  --lgrey: #9c9a9c; /* C_LGREY */
+  --mgrey: #737173; /* C_MGREY, the secondary text grey */
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--white);
+  font-family: "Roboto", system-ui, sans-serif;
+  font-weight: 400;
+  color: var(--black);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 640px;
+  height: 480px;
+  transform-origin: 0 0;
+  background: var(--white);
+  overflow: hidden;
+}
+
+#lo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 640px;
+  height: 480px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#ui {
+  position: absolute;
+  inset: 0;
+}
+
+/* text: (x, top) like gfx_text(); the baseline lands at top + ascent */
+.t {
+  position: absolute;
+  white-space: pre;
+  line-height: normal;
+}
+.t.c {
+  transform: translateX(-50%);
+}
+.t.fit {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s12 {
+  font-size: 12px;
+}
+.s15 {
+  font-size: 15px;
+}
+.s16 {
+  font-size: 16px;
+}
+.s20 {
+  font-size: 20px;
+}
+.acc {
+  color: var(--accent);
+}
+.mg {
+  color: var(--mgrey);
+}
+
+.rr {
+  position: absolute;
+}
+
+/* a panel: a round rect in C_TRIG with a 2 px white border */
+.panel {
+  position: absolute;
+  background: var(--white);
+  border: 2px solid var(--trig);
+  border-radius: 10px;
+}
+
+.hit {
+  position: absolute;
+  cursor: pointer;
+}
+.hit:hover {
+  /* the console has no pointer: a hover shows nothing but the cursor */
+}
+
+/* the hints, the header and the menus are buttons on the desktop: the
+   pointer and a hover show it, in the frontend's colours */
+[data-act] {
+  cursor: pointer;
+}
+.t[data-act]:hover {
+  color: var(--accent);
+}
+.rr[data-act]:hover {
+  filter: brightness(0.93);
+}
+
+.hint {
+  position: absolute;
+  cursor: pointer;
+}
+.hint .bub {
+  position: absolute;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--grey);
+}
+.hint:hover .bub {
+  background: var(--trig);
+}
+.hint:hover .t {
+  color: var(--accent);
+}
+.hint:active .bub {
+  background: var(--accent);
+}
+.hint:active .bub + .t {
+  color: var(--white);
+}
+
+.arrow {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  background: var(--trig);
+  color: var(--accent);
+  cursor: pointer;
+}
+.arrow svg {
+  display: block;
+}
+.arrow:hover {
+  background: var(--accent);
+  color: var(--white);
+}
+
+/* a panel's surroundings: a click there closes it */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  cursor: default;
+}
+
+.bar {
+  position: absolute;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}

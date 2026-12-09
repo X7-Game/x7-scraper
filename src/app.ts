@@ -1,0 +1,1508 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// X7 Game Scraper's window: the X7 Game frontend's Games page (the
+// carousel of 3D consoles, then of the system's cartridges with their
+// stickers) with scraping added, and the Card and Settings pages, all in
+// the frontend's look and at its 640x480 coordinates (x7-frontend main.c).
+
+import {
+  api,
+  errText,
+  onScrape,
+  type AppInfo,
+  type Card,
+  type CardView,
+  type Finished,
+  type Game,
+  type Progress,
+  type SearchHit,
+  type Settings,
+  type SystemView,
+  type UserInfo,
+} from "./api";
+import { Input, type Btn, type Source } from "./input";
+import { Labels } from "./labels";
+import { systemModel } from "./models";
+import { R3D, fit, type Cam, type Item } from "./r3d";
+import * as U from "./ui";
+
+type Page = "games" | "card" | "settings";
+type GState = "home" | "toGame" | "game" | "toHome";
+
+type Panel =
+  | { kind: "options"; home: boolean; sel: number }
+  | { kind: "remove"; sel: number }
+  // focus: 0, 1 the fields, 2.. the rows; field: the field typing goes to
+  | { kind: "signin"; user: string; pass: string; focus: number; field: number; error: string; busy: boolean }
+  | { kind: "message"; title: string; lines: string[]; accent: number }
+  | {
+      kind: "search";
+      folder: string;
+      key: string;
+      title: string;
+      text: string;
+      hits: SearchHit[];
+      sel: number;
+      focus: "field" | "list";
+      busy: boolean;
+      note: string;
+    };
+
+interface Job {
+  total: number;
+  done: number;
+  name: string;
+  folder: string;
+}
+
+const PAGES: Page[] = ["games", "card", "settings"];
+const PAGE_NAMES: Record<Page, string> = { games: "Games", card: "Card", settings: "Settings" };
+
+const STICKERS: [Settings["sticker"], string][] = [
+  ["label-box", "Label, then box front"],
+  ["label", "Label only"],
+  ["box-label", "Box front, then label"],
+];
+const HASH_LIMITS = [32, 64, 128, 256, 512, 1024, 4096];
+
+const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
+const easeIn = (f: number) => clamp01(f) ** 2;
+const easeOut = (f: number) => 1 - (1 - clamp01(f)) ** 2;
+
+function bytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1073741824).toFixed(1)} GB`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${Math.ceil(n / 1024)} KB`;
+}
+
+const num = (n: number) => n.toLocaleString("en-US");
+
+/** the letter group of a name, as the console's L2/R2 jumps use it */
+function letter(name: string): string {
+  const c = name.charAt(0).toUpperCase();
+  return c >= "A" && c <= "Z" ? c : "#";
+}
+
+// the slot geometry of the two carousels (main.c home_slot / game_slot):
+// native px -> lo px
+function homeSlot(o: number): [number, number, number] {
+  const t = Math.min(1, Math.abs(o));
+  const bw = 336 + (250 - 336) * t, bh = 202 + (132 - 202) * t, cy = 249 + (240 - 249) * t;
+  return [(320 + 340 * o) * 0.5, cy * 0.5, Math.min(bw / 336, bh / 202)];
+}
+
+function gameSlot(o: number): [number, number, number] {
+  const t = Math.min(1, Math.abs(o));
+  const bw = 266 + (168 - 266) * t, bh = 198 + (125 - 198) * t, cy = 247 + (240 - 247) * t;
+  return [(320 + 261 * o) * 0.5, cy * 0.5, Math.min(bw / 266, bh / 198)];
+}
+
+export class App {
+  private r: R3D;
+  private labels: Labels;
+  private input: Input;
+  private ui: HTMLElement;
+  private dirty = true;
+  private last = performance.now();
+  private lastInput = 0;
+
+  // what the app knows
+  private info: AppInfo | null = null;
+  private settings: Settings | null = null;
+  private account: UserInfo | null = null;
+  private accountErr = "";
+  private cards: Card[] = [];
+  private card: CardView | null = null;
+  private systems: SystemView[] = [];
+  private games: Game[] = [];
+  private gamesFolder = "";
+  private lastStatus = new Map<string, string>();
+  private remembered = new Map<string, string>();
+
+  // the pages
+  private page: Page = "games";
+  private g: GState = "home";
+  private transT = 0;
+  private selSys = 0;
+  private scroll = 0;
+  private scrollTarget = 0;
+  private selGame = 0;
+  private gscroll = 0;
+  private gscrollTarget = 0;
+  private floatA = 0;
+  private floatT = 0;
+  private panel: Panel | null = null;
+  private cardSel = 0;
+  private setSel = 0;
+  private toast = "";
+  private toastUntil = 0;
+  private badge = "";
+  private badgeUntil = 0;
+  private job: Job | null = null;
+  private loading = false;
+  private homeCams = new Map<string, Cam>();
+  // the mouse: its controls show after it moves, and hide on a key or pad
+  private stage: HTMLElement;
+  private mouse = true;
+  private lastXY: [number, number] = [-1, -1];
+  private scrub: { x0: number; x1: number } | null = null;
+  private scrubbing = false;
+  private typingFor: Panel | null = null;
+  private gameCams = new Map<string, Cam>();
+
+  constructor() {
+    const canvas = document.getElementById("lo") as HTMLCanvasElement;
+    this.ui = document.getElementById("ui")!;
+    this.r = new R3D(canvas);
+    this.labels = new Labels(this.r);
+    const stage = document.getElementById("stage")!;
+    this.stage = stage;
+    this.input = new Input((b, src) => this.press(b, src), stage);
+    this.ui.addEventListener("click", (e) => this.click(e));
+    stage.addEventListener("mousemove", (e) => this.mouseMove(e));
+    stage.addEventListener("mousedown", (e) => this.mouseDown(e));
+    window.addEventListener("mouseup", () => (this.scrubbing = false));
+    stage.addEventListener("contextmenu", () => this.rightClick());
+    window.addEventListener("resize", () => this.fitStage());
+    this.fitStage();
+  }
+
+  async start() {
+    await onScrape({
+      started: (t) => this.onStarted(t),
+      progress: (p) => this.onProgress(p),
+      finished: (f) => this.onFinished(f),
+    });
+    try {
+      [this.info, this.settings] = await Promise.all([api.appInfo(), api.getSettings()]);
+    } catch (e) {
+      this.say(errText(e));
+    }
+    await this.refreshCards(true);
+    this.refreshAccount();
+    window.setInterval(() => this.refreshCards(false), 3000);
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private fitStage() {
+    const stage = document.getElementById("stage")!;
+    const s = Math.min(window.innerWidth / 640, window.innerHeight / 480);
+    const x = (window.innerWidth - 640 * s) / 2, y = (window.innerHeight - 480 * s) / 2;
+    stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+  }
+
+  private say(t: string, ms = 2600) {
+    this.toast = t;
+    this.toastUntil = performance.now() + ms;
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ the data
+
+  private async refreshCards(first: boolean) {
+    let cards: Card[];
+    try {
+      cards = await api.listCards();
+    } catch {
+      return;
+    }
+    const changed = JSON.stringify(cards.map((c) => c.path)) !== JSON.stringify(this.cards.map((c) => c.path));
+    this.cards = cards;
+    if (changed) this.dirty = true;
+    if (this.card && this.card.card.x7 && !cards.some((c) => c.path === this.card!.card.path)) {
+      if (this.job) return; // the scrape will report the trouble
+      this.closeCard();
+      this.say("The SD card was removed");
+    }
+    if (!this.card && !this.loading) {
+      const last = this.settings?.lastCard;
+      const pick = cards.find((c) => c.path === last) ?? cards[0];
+      if (pick) await this.openCard(pick.path, false);
+      else if (first && last) await this.openCard(last, true);
+    }
+  }
+
+  private closeCard() {
+    this.card = null;
+    this.systems = [];
+    this.games = [];
+    this.gamesFolder = "";
+    this.labels.clear();
+    this.g = "home";
+    this.panel = this.panel?.kind === "signin" ? this.panel : null;
+    this.dirty = true;
+  }
+
+  private async openCard(path: string, quiet: boolean) {
+    this.loading = true;
+    try {
+      const view = await api.openCard(path);
+      const same = this.card?.card.path === view.card.path;
+      this.card = view;
+      this.systems = view.systems;
+      if (!same) {
+        this.labels.clear();
+        this.selSys = 0;
+        this.scroll = this.scrollTarget = 0;
+        this.g = "home";
+        this.games = [];
+        this.gamesFolder = "";
+      } else {
+        this.selSys = Math.min(this.selSys, Math.max(0, this.systems.length - 1));
+      }
+      if (this.settings) this.settings.lastCard = view.card.path;
+    } catch (e) {
+      if (!quiet) this.say(errText(e));
+    } finally {
+      this.loading = false;
+      this.dirty = true;
+    }
+  }
+
+  private async refreshAccount() {
+    if (!this.info?.hasDevKey) return;
+    try {
+      this.account = await api.account();
+      this.accountErr = "";
+    } catch (e) {
+      this.account = null;
+      this.accountErr = errText(e);
+    }
+    this.dirty = true;
+  }
+
+  private sys(): SystemView | undefined {
+    return this.systems[this.selSys];
+  }
+
+  private async openSystem() {
+    const s = this.sys();
+    if (!s || !this.card || this.loading) return;
+    this.loading = true;
+    try {
+      const games = await api.listGames(this.card.card.path, s.folder);
+      this.games = games;
+      this.gamesFolder = s.folder;
+      const rem = this.remembered.get(s.folder);
+      this.selGame = Math.max(0, games.findIndex((g) => g.key === rem));
+      this.gscroll = this.gscrollTarget = this.selGame;
+      if (games.length) {
+        this.g = "toGame";
+        this.transT = 0;
+        this.floatA = 0;
+      }
+    } catch (e) {
+      this.say(errText(e));
+    } finally {
+      this.loading = false;
+      this.dirty = true;
+    }
+  }
+
+  private async reloadGames() {
+    if (!this.card || !this.gamesFolder) return;
+    const key = this.games[this.selGame]?.key;
+    try {
+      const games = await api.listGames(this.card.card.path, this.gamesFolder);
+      this.games = games;
+      const i = games.findIndex((g) => g.key === key);
+      this.selGame = i >= 0 ? i : Math.min(this.selGame, games.length - 1);
+      this.gscroll = this.gscrollTarget = Math.max(0, this.selGame);
+      if (!games.length && (this.g === "game" || this.g === "toGame")) this.g = "home";
+    } catch {
+      /* the card went away: the poll handles it */
+    }
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ scraping
+
+  private async scrape(folders: string[], missingOnly: boolean, keys?: string[], gameId?: string) {
+    if (!this.card) return;
+    if (this.job) {
+      this.say("A scrape is running already");
+      return;
+    }
+    try {
+      await api.startScrape(this.card.card.path, { folders, missingOnly, keys, gameId });
+      this.job = { total: 0, done: 0, name: "", folder: folders[0] ?? "" };
+    } catch (e) {
+      this.panel = { kind: "message", title: "Cannot scrape", lines: [errText(e)], accent: 0 };
+    }
+    this.dirty = true;
+  }
+
+  private onStarted(total: number) {
+    this.job = { total, done: 0, name: "", folder: this.job?.folder ?? "" };
+    this.dirty = true;
+  }
+
+  private onProgress(p: Progress) {
+    if (!this.job) this.job = { total: p.total, done: 0, name: "", folder: p.folder };
+    this.job.total = p.total;
+    this.job.done = p.done;
+    this.job.name = p.name;
+    this.job.folder = p.folder;
+    const id = `${p.folder}/${p.key}`;
+    const status: Record<Progress["status"], string> = {
+      sticker: p.byName ? "Sticker from ScreenScraper (found by name: check it)" : "Sticker from ScreenScraper",
+      nopicture: "Found, but ScreenScraper has no picture",
+      notfound: "Not found on ScreenScraper",
+      error: p.message ?? "Error",
+    };
+    this.lastStatus.set(id, status[p.status]);
+    const sys = this.systems.find((s) => s.folder === p.folder);
+    if (p.folder === this.gamesFolder) {
+      const i = this.games.findIndex((g) => g.key === p.key);
+      const g = this.games[i];
+      if (g) {
+        if (p.status === "sticker") {
+          if (!g.hasLabel && sys) sys.labels++;
+          g.hasLabel = true;
+        }
+        if ((p.status === "sticker" || p.status === "nopicture") && (this.settings?.replaceNames || g.name === g.fileNameTitle))
+          g.name = p.name;
+        // follow the scrape while the user leaves the carousel alone
+        if (this.g === "game" && !this.panel && performance.now() - this.lastInput > 3000 && this.job.total > 1) {
+          this.selGame = i;
+          this.gscrollTarget = i;
+        }
+      }
+    } else if (p.status === "sticker" && sys) {
+      // counted when the list is read again
+    }
+    if (p.status === "sticker") this.labels.put(p.folder, p.key, p.label);
+    this.dirty = true;
+  }
+
+  private onFinished(f: Finished) {
+    this.job = null;
+    const lines: string[] = [];
+    let accent = 0;
+    if (f.message) {
+      lines.push(f.message);
+      accent = 1;
+    }
+    if (f.found) lines.push(`${num(f.found)} sticker${f.found === 1 ? "" : "s"} made`);
+    if (f.noPicture) lines.push(`${num(f.noPicture)} found without a picture`);
+    if (f.notFound) lines.push(`${num(f.notFound)} not found on ScreenScraper`);
+    if (f.errors) lines.push(`${num(f.errors)} could not be scraped (see the game for why)`);
+    if (f.skipped) lines.push(`${num(f.skipped)} skipped: they have a sticker already`);
+    for (const w of f.warnings.slice(0, 2)) lines.push(w);
+    const title = f.total === 0 ? "Nothing to scrape" : f.cancelled ? "Scraping stopped" : "Scraping finished";
+    if (!lines.length) lines.push("Nothing changed");
+    if (this.panel?.kind !== "signin") this.panel = { kind: "message", title, lines, accent };
+    // the card's counts and the names from the new gamelist.xml
+    if (this.card) this.openCard(this.card.card.path, true).then(() => this.reloadGames());
+    this.refreshAccount();
+    this.dirty = true;
+  }
+
+  // ------------------------------------------------------------ the buttons
+
+  private click(e: MouseEvent) {
+    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+    if (!el) return;
+    const [kind, a, b] = (el.dataset.act ?? "").split(":");
+    this.lastInput = performance.now();
+    switch (kind) {
+      case "btn":
+        this.press(a as Btn, "mouse");
+        break;
+      case "tab":
+        this.setPage(a as Page);
+        break;
+      case "slot":
+        // the centre: open a system; a game's options (scraping costs
+        // requests, so not on a click)
+        if (a === "0") this.press(this.g === "game" ? "X" : "A", "mouse");
+        else this.press(Number(a) < 0 ? "LEFT" : "RIGHT", "mouse");
+        break;
+      case "arrow":
+        this.press(Number(a) < 0 ? "LEFT" : "RIGHT", "mouse");
+        break;
+      case "sys":
+        if (this.g === "home" && !this.panel) this.goSystem(Number(a));
+        break;
+      case "row":
+        this.clickRow(Number(a));
+        break;
+      case "val":
+        this.setSel = Number(a);
+        this.changeSetting(Number(b));
+        break;
+      case "field":
+        if (this.panel?.kind === "signin" && !this.panel.busy) this.panel.focus = this.panel.field = Number(a);
+        if (this.panel?.kind === "search") this.panel.focus = "field";
+        this.syncTyping();
+        this.dirty = true;
+        break;
+      case "backdrop":
+        this.closePanel();
+        break;
+      case "search":
+        if (this.panel?.kind === "search") {
+          this.panel.focus = "field";
+          this.runSearch();
+        }
+        break;
+    }
+  }
+
+  /** a click beside a panel closes it, like B */
+  private closePanel() {
+    const p = this.panel;
+    if (!p || p.kind === "search" || (p.kind === "signin" && p.busy)) return;
+    this.panel = null;
+    this.syncTyping();
+    this.dirty = true;
+  }
+
+  /** stage coordinates of a mouse event */
+  private stageXY(e: MouseEvent): [number, number] {
+    const r = this.stage.getBoundingClientRect();
+    return [((e.clientX - r.left) * 640) / r.width, ((e.clientY - r.top) * 480) / r.height];
+  }
+
+  private mouseMove(e: MouseEvent) {
+    // Chromium repeats a mousemove when the page changes under a still
+    // pointer: only a real move counts
+    if (e.clientX === this.lastXY[0] && e.clientY === this.lastXY[1]) return;
+    this.lastXY = [e.clientX, e.clientY];
+    if (!this.mouse) {
+      this.mouse = true;
+      this.dirty = true;
+    }
+    if (this.scrubbing) {
+      this.scrubTo(this.stageXY(e)[0]);
+      return;
+    }
+    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+    const [kind, a] = (el?.dataset.act ?? "").split(":");
+    if (kind === "row" || kind === "val") this.hoverRow(Number(a));
+  }
+
+  private mouseDown(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+    if (el?.dataset.act === "scrub") {
+      e.preventDefault();
+      this.scrubbing = true;
+      this.scrubTo(this.stageXY(e)[0]);
+    }
+  }
+
+  /** the scrubber under the game page: jump through a long list */
+  private scrubTo(x: number) {
+    const s = this.scrub;
+    const n = this.games.length;
+    if (!s || n < 2 || this.g !== "game" || this.panel) return;
+    const i = Math.round(clamp01((x - s.x0) / (s.x1 - s.x0)) * (n - 1));
+    this.lastInput = performance.now();
+    if (i !== this.selGame) {
+      this.selGame = i;
+      this.gscrollTarget = i;
+      this.floatA = 0;
+    }
+    this.badge = letter(this.games[i]?.name ?? "");
+    this.badgeUntil = performance.now() + 700;
+    this.dirty = true;
+  }
+
+  /** a right click on the carousel: the options, as X */
+  private rightClick() {
+    if (this.page === "games" && this.card && !this.panel && (this.g === "home" || this.g === "game")) this.press("X", "mouse");
+  }
+
+  private goSystem(i: number) {
+    if (i < 0 || i >= this.systems.length || i === this.selSys) return;
+    this.selSys = i;
+    this.scrollTarget = i;
+    this.floatA = 0;
+    this.dirty = true;
+  }
+
+  /** the pointer on a row selects it, as the D-pad would */
+  private hoverRow(i: number) {
+    const p = this.panel;
+    let changed = true;
+    if (p?.kind === "options" || p?.kind === "remove") {
+      changed = p.sel !== i;
+      p.sel = i;
+    } else if (p?.kind === "signin") {
+      if (p.busy) return;
+      changed = p.focus !== i + 2;
+      p.focus = i + 2;
+    } else if (p?.kind === "search") {
+      changed = p.sel !== i || p.focus !== "list";
+      p.sel = i;
+      p.focus = "list";
+    } else if (p?.kind === "message") changed = false;
+    else if (this.page === "card") {
+      changed = this.cardSel !== i;
+      this.cardSel = i;
+    } else if (this.page === "settings") {
+      changed = this.setSel !== i;
+      this.setSel = i;
+    } else changed = false;
+    if (changed) this.dirty = true;
+  }
+
+  private clickRow(i: number) {
+    const p = this.panel;
+    if (p?.kind === "options" || p?.kind === "remove") p.sel = i;
+    else if (p?.kind === "signin") p.focus = i + 2;
+    else if (p?.kind === "search") {
+      p.sel = i;
+      p.focus = "list";
+    } else if (p?.kind === "message") {
+      /* the one row: OK */
+    } else if (this.page === "card") this.cardSel = i;
+    else if (this.page === "settings") this.setSel = i;
+    this.press("A", "mouse");
+  }
+
+  private setPage(p: Page) {
+    if (p === this.page) return;
+    if (this.panel?.kind !== "message") this.panel = null;
+    this.page = p;
+    if (p === "settings") this.refreshAccount();
+    if (p === "card") this.refreshCards(false);
+    this.dirty = true;
+  }
+
+  private press(b: Btn, src: Source) {
+    this.lastInput = performance.now();
+    this.dirty = true;
+    if (src === "key" || src === "pad") this.mouse = false;
+    if (src === "wheel") {
+      // the wheel turns the carousels, and scrolls the search results;
+      // never the settings' values
+      if (this.panel?.kind === "search") b = b === "LEFT" ? "UP" : "DOWN";
+      else if (this.page !== "games" || this.panel) return;
+    }
+    if (b === "L" || b === "R") {
+      if (this.panel && this.panel.kind !== "message") return;
+      const i = PAGES.indexOf(this.page) + (b === "L" ? -1 : 1);
+      if (i >= 0 && i < PAGES.length) this.setPage(PAGES[i]);
+      return;
+    }
+    if (b === "Y" && this.job && !(this.panel && this.panel.kind !== "message")) {
+      api.cancelScrape();
+      this.say("Stopping after the games in progress…");
+      return;
+    }
+    if (this.panel) return this.pressPanel(this.panel, b);
+    if (this.page === "card") return this.pressCard(b);
+    if (this.page === "settings") return this.pressSettings(b);
+    this.pressGames(b);
+  }
+
+  private pressGames(b: Btn) {
+    if (!this.card) {
+      if (b === "A") this.chooseFolder();
+      if (b === "Y") this.refreshCards(false);
+      return;
+    }
+    if (this.loading || this.g === "toGame" || this.g === "toHome") return;
+    const n = this.systems.length;
+    if (this.g === "home") {
+      if (!n) {
+        if (b === "Y") this.openCard(this.card.card.path, false);
+        return;
+      }
+      const move = (d: number) => {
+        const t = Math.max(0, Math.min(n - 1, this.selSys + d));
+        if (t !== this.selSys) {
+          this.selSys = t;
+          this.scrollTarget = t;
+          this.floatA = 0;
+        }
+      };
+      if (b === "LEFT") move(-1);
+      else if (b === "RIGHT") move(1);
+      else if (b === "L2") move(-5);
+      else if (b === "R2") move(5);
+      else if (b === "A") this.openSystem();
+      else if (b === "X") this.panel = { kind: "options", home: true, sel: 0 };
+      else if (b === "START") this.scrape([], true);
+      return;
+    }
+    // the Game page
+    const gn = this.games.length;
+    const go = (t: number) => {
+      t = Math.max(0, Math.min(gn - 1, t));
+      if (t !== this.selGame) {
+        this.selGame = t;
+        this.gscrollTarget = t;
+        this.floatA = 0;
+      }
+    };
+    if (b === "LEFT") go(this.selGame - 1);
+    else if (b === "RIGHT") go(this.selGame + 1);
+    else if (b === "UP") go(this.selGame - 10);
+    else if (b === "DOWN") go(this.selGame + 10);
+    else if (b === "L2" || b === "R2") {
+      const cur = letter(this.games[this.selGame]?.name ?? "");
+      let t = this.selGame;
+      if (b === "R2") {
+        while (t < gn - 1 && letter(this.games[t].name) === cur) t++;
+      } else {
+        // the start of this group, or of the one before when at its start
+        if (t > 0 && letter(this.games[t - 1].name) !== cur) t--;
+        const grp = letter(this.games[t].name);
+        while (t > 0 && letter(this.games[t - 1].name) === grp) t--;
+      }
+      go(t);
+      this.badge = letter(this.games[t]?.name ?? "");
+      this.badgeUntil = performance.now() + 700;
+    } else if (b === "B") {
+      const g = this.games[this.selGame];
+      if (g) this.remembered.set(this.gamesFolder, g.key);
+      this.g = "toHome";
+      this.transT = 0;
+      this.floatA = 0;
+    } else if (b === "A") {
+      const g = this.games[this.selGame];
+      if (g) this.scrape([this.gamesFolder], false, [g.key]);
+    } else if (b === "X") this.panel = { kind: "options", home: false, sel: 0 };
+    else if (b === "START") this.scrape([this.gamesFolder], true);
+  }
+
+  private optionRows(home: boolean): string[] {
+    if (home) return ["Scrape the missing stickers", "Scrape every game again"];
+    const g = this.games[this.selGame];
+    const rows = ["Scrape this game", "Choose the match by hand"];
+    if (g?.hasLabel) rows.push("Remove the sticker");
+    return rows;
+  }
+
+  private pressPanel(p: Panel, b: Btn) {
+    switch (p.kind) {
+      case "message":
+        if (b === "A" || b === "B") this.panel = null;
+        return;
+      case "options": {
+        const rows = this.optionRows(p.home);
+        if (b === "UP") p.sel = Math.max(0, p.sel - 1);
+        else if (b === "DOWN") p.sel = Math.min(rows.length - 1, p.sel + 1);
+        else if (b === "B" || b === "X") this.panel = null;
+        else if (b === "A") {
+          const s = this.sys();
+          const g = this.games[this.selGame];
+          this.panel = null;
+          if (p.home && s) this.scrape([s.folder], p.sel === 0);
+          else if (!p.home && g) {
+            if (p.sel === 0) this.scrape([this.gamesFolder], false, [g.key]);
+            else if (p.sel === 1) this.openSearch(g);
+            else if (p.sel === 2) this.panel = { kind: "remove", sel: 0 };
+          }
+        }
+        return;
+      }
+      case "remove":
+        if (b === "UP") p.sel = 0;
+        else if (b === "DOWN") p.sel = 1;
+        else if (b === "B") this.panel = null;
+        else if (b === "A") {
+          this.panel = null;
+          if (p.sel === 1) this.removeSticker();
+        }
+        return;
+      case "signin":
+        return this.pressSignin(p, b);
+      case "search":
+        return this.pressSearch(p, b);
+    }
+  }
+
+  private async removeSticker() {
+    const g = this.games[this.selGame];
+    if (!g || !this.card) return;
+    try {
+      await api.removeLabel(this.card.card.path, this.gamesFolder, g.key);
+      if (g.hasLabel) {
+        const s = this.systems.find((x) => x.folder === this.gamesFolder);
+        if (s) s.labels = Math.max(0, s.labels - 1);
+      }
+      g.hasLabel = false;
+      this.labels.forget(this.gamesFolder, g.key);
+      this.lastStatus.delete(`${this.gamesFolder}/${g.key}`);
+      this.say("Sticker removed");
+    } catch (e) {
+      this.say(errText(e));
+    }
+  }
+
+  // the Search page: picking the right game by hand
+  private openSearch(g: Game) {
+    this.panel = {
+      kind: "search",
+      folder: this.gamesFolder,
+      key: g.key,
+      title: g.name,
+      text: g.fileNameTitle,
+      hits: [],
+      sel: 0,
+      focus: "field",
+      busy: false,
+      note: "",
+    };
+    this.syncTyping();
+    this.runSearch();
+  }
+
+  private async runSearch() {
+    const p = this.panel;
+    if (p?.kind !== "search" || !p.text.trim() || p.busy) return;
+    p.busy = true;
+    p.note = "Searching…";
+    this.dirty = true;
+    try {
+      p.hits = await api.searchGames(p.folder, p.text);
+      p.sel = 0;
+      p.note = p.hits.length ? `${p.hits.length} game${p.hits.length === 1 ? "" : "s"}` : "No games found";
+    } catch (e) {
+      p.hits = [];
+      p.note = errText(e);
+    }
+    p.busy = false;
+    this.dirty = true;
+  }
+
+  private pressSearch(p: Extract<Panel, { kind: "search" }>, b: Btn) {
+    if (p.focus === "field") {
+      if (b === "A") this.runSearch();
+      else if (b === "DOWN" && p.hits.length) p.focus = "list";
+      else if (b === "B") this.panel = null;
+    } else {
+      if (b === "UP") {
+        if (p.sel === 0) p.focus = "field";
+        else p.sel--;
+      } else if (b === "DOWN") p.sel = Math.min(p.hits.length - 1, p.sel + 1);
+      else if (b === "B") p.focus = "field";
+      else if (b === "A") {
+        const hit = p.hits[p.sel];
+        if (hit) {
+          this.panel = null;
+          this.scrape([p.folder], false, [p.key], hit.id);
+        }
+      }
+    }
+    if (this.panel !== p) this.syncTyping();
+  }
+
+  private signinRows(): string[] {
+    const rows = ["Sign in", "Create a free account"];
+    if (this.settings?.signedIn) rows.push("Sign out");
+    rows.push("Cancel");
+    return rows;
+  }
+
+  private pressSignin(p: Extract<Panel, { kind: "signin" }>, b: Btn) {
+    if (p.busy) return;
+    const rows = this.signinRows();
+    const n = 2 + rows.length;
+    if (b === "UP") p.focus = Math.max(0, p.focus - 1);
+    else if (b === "DOWN") p.focus = Math.min(n - 1, p.focus + 1);
+    else if (b === "B") this.panel = null;
+    else if (b === "A") {
+      if (p.focus === 0) p.focus = 1;
+      else if (p.focus === 1) this.doSignin(p);
+      else {
+        const row = rows[p.focus - 2];
+        if (row === "Sign in") this.doSignin(p);
+        else if (row === "Create a free account") api.openUrl("https://www.screenscraper.fr/membreinscription.php").catch(() => {});
+        else if (row === "Sign out") {
+          api
+            .signOut()
+            .then((s) => {
+              this.settings = s;
+              this.panel = null;
+              this.say("Signed out");
+              this.refreshAccount();
+            })
+            .catch((e) => this.say(errText(e)));
+        } else this.panel = null;
+      }
+    }
+    if (p.focus < 2) p.field = p.focus;
+    this.syncTyping();
+  }
+
+  private async doSignin(p: Extract<Panel, { kind: "signin" }>) {
+    p.busy = true;
+    p.error = "";
+    this.dirty = true;
+    try {
+      this.account = await api.signIn(p.user, p.pass);
+      this.accountErr = "";
+      this.settings = await api.getSettings();
+      this.panel = null;
+      this.say(`Signed in as ${this.settings.ssUser}`);
+    } catch (e) {
+      p.error = errText(e);
+      p.busy = false;
+    }
+    this.syncTyping();
+    this.dirty = true;
+  }
+
+  /**
+   * The keyboard types into a field: the search page's field whatever is
+   * selected, the sign-in panel's last field even while the pointer rests
+   * on a row.
+   */
+  private syncTyping() {
+    const p = this.panel;
+    const app = this;
+    if (p?.kind === "search") {
+      this.input.typing = {
+        type: (ch) => {
+          if (p.text.length < 100) p.text += ch;
+          p.focus = "field";
+          app.dirty = true;
+        },
+        erase: () => {
+          p.focus = "field";
+          if (p.text) p.text = [...p.text].slice(0, -1).join("");
+          else app.panel = null;
+          app.syncTyping();
+          app.dirty = true;
+        },
+        next: () => {
+          p.focus = p.focus === "field" && p.hits.length ? "list" : "field";
+          app.dirty = true;
+        },
+      };
+    } else if (p?.kind === "signin" && !p.busy) {
+      this.input.typing = {
+        type: (ch) => {
+          if (p.field === 0 && p.user.length < 64) p.user += ch;
+          if (p.field === 1 && p.pass.length < 128) p.pass += ch;
+          p.focus = p.field;
+          app.dirty = true;
+        },
+        erase: () => {
+          if (p.field === 0) p.user = [...p.user].slice(0, -1).join("");
+          else p.pass = [...p.pass].slice(0, -1).join("");
+          p.focus = p.field;
+          app.dirty = true;
+        },
+        next: (back) => {
+          p.focus = Math.max(0, Math.min(1 + app.signinRows().length, p.focus + (back ? -1 : 1)));
+          if (p.focus < 2) p.field = p.focus;
+          app.dirty = true;
+        },
+      };
+    } else this.input.typing = null;
+  }
+
+  private async chooseFolder() {
+    const pick = await api.pickFolder().catch(() => null);
+    if (pick) await this.openCard(pick, false);
+  }
+
+  private pressCard(b: Btn) {
+    const n = this.cards.length + 1;
+    if (b === "UP") this.cardSel = Math.max(0, this.cardSel - 1);
+    else if (b === "DOWN") this.cardSel = Math.min(n - 1, this.cardSel + 1);
+    else if (b === "Y") {
+      this.refreshCards(false);
+      if (this.card) this.openCard(this.card.card.path, false);
+    } else if (b === "A") {
+      const c = this.cards[this.cardSel];
+      if (c) {
+        if (this.job && c.path !== this.card?.card.path) return this.say("Wait for the scrape to finish");
+        this.openCard(c.path, false).then(() => {
+          if (this.card?.card.path === c.path) this.setPage("games");
+        });
+      } else if (!this.job) this.chooseFolder().then(() => this.card && this.setPage("games"));
+    }
+  }
+
+  private settingRows(): { label: string; value: string; cycle: boolean }[] {
+    const s = this.settings;
+    const info = this.info;
+    if (!s || !info) return [];
+    const pick = (list: [string, string][], v: string) => list.find(([k]) => k === v)?.[1] ?? v;
+    return [
+      { label: "ScreenScraper account", value: s.signedIn ? s.ssUser : "Sign in", cycle: false },
+      { label: "Preferred region", value: pick(info.regions, s.region), cycle: true },
+      { label: "Language of the details", value: pick(info.languages, s.language), cycle: true },
+      { label: "Stickers", value: pick(STICKERS, s.sticker), cycle: true },
+      { label: "Names already in gamelist.xml", value: s.replaceNames ? "Replace" : "Keep", cycle: true },
+      { label: "Details in gamelist.xml", value: s.metadata ? "On" : "Off", cycle: true },
+      { label: "Read checksums of files up to", value: s.hashLimitMb >= 1024 ? `${s.hashLimitMb / 1024} GB` : `${s.hashLimitMb} MB`, cycle: true },
+      { label: "Threads", value: s.threads ? String(s.threads) : `Auto${this.account ? ` (${this.account.maxThreads})` : ""}`, cycle: true },
+    ];
+  }
+
+  private async changeSetting(d: number) {
+    const s = this.settings;
+    const info = this.info;
+    if (!s || !info) return;
+    if (this.setSel === 0) {
+      const f = s.ssUser ? 1 : 0;
+      this.panel = { kind: "signin", user: s.ssUser, pass: "", focus: f, field: f, error: "", busy: false };
+      this.syncTyping();
+      this.dirty = true;
+      return;
+    }
+    const step = <T>(list: T[], v: T): T => list[(list.indexOf(v) + d + list.length) % list.length];
+    let patch: Partial<Settings> = {};
+    switch (this.setSel) {
+      case 1:
+        patch = { region: step(info.regions.map((r) => r[0]), s.region) };
+        break;
+      case 2:
+        patch = { language: step(info.languages.map((r) => r[0]), s.language) };
+        break;
+      case 3:
+        patch = { sticker: step(STICKERS.map((r) => r[0]), s.sticker) };
+        break;
+      case 4:
+        patch = { replaceNames: !s.replaceNames };
+        break;
+      case 5:
+        patch = { metadata: !s.metadata };
+        break;
+      case 6:
+        patch = { hashLimitMb: step(HASH_LIMITS, HASH_LIMITS.includes(s.hashLimitMb) ? s.hashLimitMb : 128) };
+        break;
+      case 7:
+        patch = { threads: step([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.min(8, s.threads)) };
+        break;
+    }
+    Object.assign(s, patch);
+    this.dirty = true;
+    try {
+      this.settings = await api.setSettings(patch);
+    } catch (e) {
+      this.say(errText(e));
+    }
+    this.dirty = true;
+  }
+
+  private pressSettings(b: Btn) {
+    const n = this.settingRows().length;
+    if (b === "UP") this.setSel = Math.max(0, this.setSel - 1);
+    else if (b === "DOWN") this.setSel = Math.min(n - 1, this.setSel + 1);
+    else if (b === "LEFT" && this.setSel > 0) this.changeSetting(-1);
+    else if (b === "RIGHT" && this.setSel > 0) this.changeSetting(1);
+    else if (b === "A") this.changeSetting(1);
+  }
+
+  // ------------------------------------------------------------ the frame
+
+  private frame(now: number) {
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    this.input.poll(now);
+    this.update(dt, now);
+    this.draw3d();
+    if (this.dirty) {
+      this.dirty = false;
+      this.renderUI(now);
+    }
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  private update(dt: number, now: number) {
+    this.floatT += dt;
+    const k = 1 - Math.exp(-dt / 0.07);
+    const ds = this.scrollTarget - this.scroll;
+    this.scroll = Math.abs(ds) < 1e-3 ? this.scrollTarget : this.scroll + ds * k;
+    const dg = this.gscrollTarget - this.gscroll;
+    this.gscroll = Math.abs(dg) < 1e-3 ? this.gscrollTarget : this.gscroll + dg * k;
+    const page = this.g === "game" || this.g === "toGame";
+    const o = page ? this.selGame - this.gscroll : this.selSys - this.scroll;
+    if ((this.g === "home" || this.g === "game") && Math.abs(o) < 0.05) this.floatA = Math.min(1, this.floatA + dt / 0.3);
+    else this.floatA = 0;
+    if (this.g === "toGame" || this.g === "toHome") {
+      this.transT += dt;
+      if (this.g === "toGame" && this.transT >= 0.75) {
+        this.g = "game";
+        this.dirty = true;
+      } else if (this.g === "toHome" && this.transT >= 0.65) {
+        this.g = "home";
+        this.dirty = true;
+      }
+    }
+    if (this.toast && now > this.toastUntil) {
+      this.toast = "";
+      this.dirty = true;
+    }
+    if (this.badge && now > this.badgeUntil) {
+      this.badge = "";
+      this.dirty = true;
+    }
+  }
+
+  private homeCam(model: string): Cam | null {
+    let c = this.homeCams.get(model);
+    if (!c) {
+      const m = systemModel(model);
+      if (!m) return null;
+      c = fit(35, 22, m.console.verts, 168, 101);
+      this.homeCams.set(model, c);
+    }
+    return c;
+  }
+
+  private gameCam(model: string): Cam | null {
+    let c = this.gameCams.get(model);
+    if (!c) {
+      const m = systemModel(model);
+      if (!m) return null;
+      c = fit(18, 8, m.media.verts, 133, 99);
+      this.gameCams.set(model, c);
+    }
+    return c;
+  }
+
+  /** the floating of the centred item */
+  private bob(it: Item, o: number) {
+    if (Math.abs(o) >= 0.05) return;
+    const T = this.floatT, a = this.floatA, P = 2 * Math.PI;
+    it.tilt = [3 * Math.sin((P * T) / 2.9) * a, 4 * Math.sin((P * T) / 4.3 + 1.7) * a, 2.5 * Math.sin((P * T) / 3.7 + 0.8) * a];
+    it.y += 1.5 * Math.sin((P * T) / 2.9 + 0.4) * a;
+  }
+
+  private homeItems(yoff: (o: number) => number | null): Item[] {
+    const out: Item[] = [];
+    this.systems.forEach((s, i) => {
+      const o = i - this.scroll;
+      if (Math.abs(o) >= 1.75) return;
+      const dy = yoff(o);
+      if (dy === null) return;
+      const m = systemModel(s.model);
+      const cam = this.homeCam(s.model);
+      if (!m || !cam) return;
+      const [x, y, scale] = homeSlot(o);
+      const it: Item = { mesh: m.console, cam, x, y: y + dy, scale, tilt: [0, 0, 0], tex: null };
+      if (this.g === "home") this.bob(it, o);
+      out.push(it);
+    });
+    return out;
+  }
+
+  private gameItems(yoff: number): Item[] {
+    const s = this.systems.find((x) => x.folder === this.gamesFolder);
+    if (!s || !this.card) return [];
+    const m = systemModel(s.model);
+    const cam = this.gameCam(s.model);
+    if (!m || !cam) return [];
+    const near = this.games
+      .map((g, i) => ({ g, i, o: i - this.gscroll }))
+      .filter((e) => Math.abs(e.o) < 1.75)
+      .sort((a, b) => Math.abs(a.o) - Math.abs(b.o));
+    return near.map(({ g, o }) => {
+      const [x, y, scale] = gameSlot(o);
+      const tex = this.labels.get(this.card!.card.path, s.folder, g.key, g.hasLabel) ?? this.labels.fallback();
+      const it: Item = { mesh: m.media, cam, x, y: y + yoff, scale, tilt: [0, 0, 0], tex };
+      if (this.g === "game") this.bob(it, o);
+      return it;
+    });
+  }
+
+  private draw3d() {
+    this.r.begin();
+    if (this.page !== "games" || !this.card || this.panel?.kind === "search") return;
+    const t = this.transT;
+    let items: Item[] = [];
+    switch (this.g) {
+      case "home":
+        items = this.homeItems(() => 0);
+        break;
+      case "toGame":
+        // the consoles slide down (centre first), then the cartridges
+        // come down into their slots
+        items = this.homeItems((o) => {
+          const p = clamp01((t - 0.05 * Math.min(Math.abs(o), 1)) / 0.35);
+          return p >= 1 ? null : 200 * easeIn(p);
+        }).concat(this.gameItems(-200 * (1 - easeOut(clamp01((t - 0.35) / 0.35)))));
+        break;
+      case "game":
+        items = this.gameItems(0);
+        break;
+      case "toHome": {
+        const up = -200 * easeIn(clamp01(t / 0.3));
+        items = (up <= -200 ? [] : this.gameItems(up)).concat(
+          this.homeItems((o) => {
+            const p = clamp01((t - 0.3 - 0.05 * (1 - Math.min(Math.abs(o), 1))) / 0.35);
+            return p <= 0 ? null : 200 * (1 - easeOut(p));
+          }),
+        );
+        break;
+      }
+    }
+    for (const it of items) this.r.draw(it);
+  }
+
+  // ------------------------------------------------------------ the UI
+
+  private header(): string {
+    let h = U.rr(10, 10, 30, 30, 10, U.C.trig, 'data-act="btn:L" title="Q"');
+    h += `<div style="pointer-events:none">${U.textCenter(25, 13, 20, "accent", "L")}</div>`;
+    let x = 50;
+    PAGES.forEach((p, i) => {
+      const name = PAGE_NAMES[p];
+      h += U.text(x, 14, 20, p === this.page ? "accent" : "black", name, `data-act="tab:${p}"`);
+      x += U.textWidth(20, name) + (i < PAGES.length - 1 ? U.textWidth(20, "  ") : 0);
+    });
+    x += 12;
+    h += U.rr(x, 10, 30, 30, 10, U.C.trig, 'data-act="btn:R" title="E"');
+    h += `<div style="pointer-events:none">${U.textCenter(x + 15, 13, 20, "accent", "R")}</div>`;
+    // the card where the console shows the clock and the battery: its
+    // name, and an SD card
+    const label = this.card ? this.card.card.label : "No card";
+    h += U.textRight(594, 16, 16, this.card ? "black" : "mgrey", label, 260);
+    h += `<div class="rr" style="left:606px;top:12px;width:20px;height:26px;background:${U.C.grey};border-radius:2px;clip-path:polygon(0 0,70% 0,100% 22%,100% 100%,0 100%)"></div>`;
+    return h;
+  }
+
+  private gamesPage(now: number): { body: string; hints: [string, string][] } {
+    let h = "";
+    const running = !!this.job;
+    if (!this.card) {
+      h += U.textCenter(320, 220, 20, "black", "No X7 Game card found");
+      h += U.textCenter(320, 252, 15, "black", "Put the SD card in this computer, or choose its X7DATA drive.");
+      h += this.button(320, 292, "Choose the X7DATA drive…", "btn:A");
+      return { body: h, hints: [["Y", "RESCAN"], ["A", "CHOOSE FOLDER"]] };
+    }
+    if (!this.systems.length) {
+      h += U.textCenter(320, 220, 20, "black", "No games yet");
+      h += U.textCenter(320, 252, 15, "black", "Copy games to X7DATA/roms/<system> on a PC.");
+      return { body: h, hints: [["Y", "RESCAN"]] };
+    }
+    const textvis = this.g === "home" || this.g === "game";
+    const covered = !!this.panel;
+    if (this.g === "home" || this.g === "toHome") {
+      const s = this.sys();
+      if (s && textvis && !covered) {
+        h += U.textCenter(320, 367, 20, "black", s.name);
+        const games = s.games === 1 ? "1 Game" : `${num(s.games)} Games`;
+        h += U.textCenter(320, 393, 15, "black", `${games}  ·  ${num(s.labels)} with stickers`);
+      }
+      // one ring per system, the current one filled (a click goes there)
+      this.systems.forEach((s, i) => {
+        const cx = 15 + 12 * i;
+        h += i === this.selSys ? U.circle(cx, 465, 4.5, U.C.black) : U.ring(cx, 465, 4.5, 1, U.C.black);
+        h += `<div class="hit" data-act="sys:${i}" title="${U.esc(s.name)}" style="left:${cx - 6}px;top:453px;width:12px;height:24px"></div>`;
+      });
+      h += `<div class="hit" data-act="slot:-1" style="left:0;top:60px;width:150px;height:290px"></div>`;
+      h += `<div class="hit" data-act="slot:0" style="left:150px;top:60px;width:340px;height:290px"></div>`;
+      h += `<div class="hit" data-act="slot:1" style="left:490px;top:60px;width:150px;height:290px"></div>`;
+      if (this.mouse && textvis && !covered) {
+        if (this.selSys > 0) h += U.arrow(30, 220, -1, "arrow:-1");
+        if (this.selSys < this.systems.length - 1) h += U.arrow(610, 220, 1, "arrow:1");
+      }
+      const hints: [string, string][] = running
+        ? [["Y", "STOP"], ["X", "OPTIONS"], ["A", "OPEN"]]
+        : [["START", "SCRAPE"], ["X", "OPTIONS"], ["A", "OPEN"]];
+      return { body: h, hints: textvis ? hints : [] };
+    }
+    const g = this.games[this.selGame];
+    if (g && textvis && !covered) {
+      h += U.textCenter(320, 367, 20, "black", g.name);
+      const st = this.lastStatus.get(`${this.gamesFolder}/${g.key}`) ?? (g.hasLabel ? "" : "No sticker yet");
+      if (st) h += U.textCenter(320, 393, 15, "mgrey", st);
+      h += U.text(10, 457, 12, "black", `${this.selGame + 1}/${this.games.length}`);
+    }
+    if (this.badge && now < this.badgeUntil) {
+      h += U.rr(288, 208, 64, 64, 12, U.C.trig);
+      h += U.textCenter(320, 228, 20, "accent", this.badge);
+    }
+    h += `<div class="hit" data-act="slot:-1" style="left:0;top:60px;width:190px;height:290px"></div>`;
+    h += `<div class="hit" data-act="slot:0" title="Options" style="left:190px;top:60px;width:260px;height:290px"></div>`;
+    h += `<div class="hit" data-act="slot:1" style="left:450px;top:60px;width:190px;height:290px"></div>`;
+    const hints: [string, string][] = running
+      ? [["Y", "STOP"], ["X", "OPTIONS"], ["B", "BACK"], ["A", "SCRAPE"]]
+      : [["START", "SCRAPE ALL"], ["X", "OPTIONS"], ["B", "BACK"], ["A", "SCRAPE"]];
+    this.scrub = null;
+    if (this.mouse && textvis && !covered) {
+      if (this.selGame > 0) h += U.arrow(30, 220, -1, "arrow:-1");
+      if (this.selGame < this.games.length - 1) h += U.arrow(610, 220, 1, "arrow:1");
+      // a scrubber between the count and the hints
+      const n = this.games.length;
+      const x0 = 10 + U.textWidth(12, `${n}/${n}`) + 18;
+      const x1 = 630 - U.hintsWidth(hints) - 22;
+      if (n > 2 && x1 - x0 >= 60) {
+        this.scrub = { x0, x1 };
+        const hx = x0 + ((x1 - x0) * this.selGame) / (n - 1);
+        h += U.rr(x0, 458, x1 - x0, 4, 2, U.C.grey);
+        h += U.rr(x0, 458, hx - x0, 4, 2, U.C.trig);
+        h += U.circle(hx, 460, 6, U.C.accent);
+        h += `<div class="hit" data-act="scrub" title="Drag to go through the games" style="left:${x0 - 8}px;top:446px;width:${x1 - x0 + 16}px;height:28px"></div>`;
+      }
+    }
+    return { body: h, hints: textvis ? hints : [] };
+  }
+
+  /** a pill button for the mouse, in the frontend's colours */
+  private button(cx: number, y: number, label: string, act: string): string {
+    const w = U.textWidth(16, label) + 32;
+    let h = U.rr(cx - w / 2, y, w, 32, 16, U.C.trig, `data-act="${act}"`);
+    h += `<div style="pointer-events:none">${U.textCenter(cx, y + 7, 16, "accent", label)}</div>`;
+    return h;
+  }
+
+  /** rows like the options panel's: the selected one in C_TRIG */
+  private rows(x: number, y: number, w: number, step: number, labels: string[], sel: number, right?: (i: number) => string): string {
+    let h = "";
+    labels.forEach((l, i) => {
+      const ry = y + i * step;
+      const on = i === sel;
+      if (on) h += U.rr(x, ry, w, 30, x === 40 ? 8 : 10, U.C.trig);
+      h += `<div class="hit" data-act="row:${i}" style="left:${x}px;top:${ry}px;width:${w}px;height:30px"></div>`;
+      h += U.textFit(x + 12, ry + 7, 16, on ? "accent" : "black", w - 24 - (right ? 200 : 0), l, 'style="pointer-events:none"');
+      if (right) {
+        const r = right(i);
+        if (r) h += U.textRight(x + w - 12, ry + 9, 12, "mgrey", r, 240);
+      }
+    });
+    return h;
+  }
+
+  private cardPage(): { body: string; hints: [string, string][] } {
+    let h = U.text(40, 62, 20, "black", "SD card");
+    const labels = this.cards.map((c) => c.label).concat(["Choose a folder…"]);
+    this.cardSel = Math.min(this.cardSel, labels.length - 1);
+    h += this.rows(40, 100, 560, 34, labels, this.cardSel, (i) => {
+      const c = this.cards[i];
+      if (!c) return "";
+      const inUse = this.card?.card.path === c.path ? "In use  ·  " : "";
+      return `${inUse}${bytes(c.free)} free of ${bytes(c.total)}`;
+    });
+    let y = 100 + labels.length * 34 + 16;
+    const para = (size: U.Size, colour: U.Colour, t: string) => {
+      for (const l of U.wrap(size, 560, t)) {
+        h += U.textFit(40, y, size, colour, 560, l);
+        y += size === 12 ? 18 : 22;
+      }
+    };
+    if (!this.cards.length) {
+      para(15, "black", "No X7 Game card found. Put the SD card in this computer: its X7DATA drive shows up here.");
+      y += 6;
+    }
+    if (this.card) {
+      const games = this.systems.reduce((a, s) => a + s.games, 0);
+      const stickers = this.systems.reduce((a, s) => a + s.labels, 0);
+      para(15, "black", `Using ${this.card.card.label}: ${this.systems.length} systems with games, ${num(games)} games, ${num(stickers)} with stickers.`);
+      h += U.textFit(40, y, 12, "mgrey", 560, this.card.card.path, `title="${U.esc(this.card.card.path)}"`);
+      y += 20;
+      if (!this.card.card.x7) para(12, "mgrey", "A folder you chose: make sure it is the X7DATA drive of an X7 Game card.");
+    }
+    const sel = this.cards[this.cardSel];
+    return { body: h, hints: [["Y", "RESCAN"], ["A", sel ? "USE" : "CHOOSE"]] };
+  }
+
+  private settingsPage(): { body: string; hints: [string, string][] } {
+    let h = U.text(40, 62, 20, "black", "Settings");
+    const rows = this.settingRows();
+    this.setSel = Math.min(this.setSel, Math.max(0, rows.length - 1));
+    rows.forEach((r, i) => {
+      const y = 96 + i * 34;
+      const on = i === this.setSel;
+      if (on) h += U.rr(40, y, 560, 30, 8, U.C.trig);
+      h += `<div class="hit" data-act="row:${i}" style="left:40px;top:${y}px;width:560px;height:30px"></div>`;
+      h += U.text(52, y + 7, 16, on ? "accent" : "black", r.label, 'style="pointer-events:none"');
+      if (r.cycle) {
+        // < value >, the arrows clickable
+        const vw = Math.min(220, U.textWidth(16, r.value));
+        const col = on ? "accent" : "black";
+        h += U.text(576 - vw - 8 - U.textWidth(16, "<"), y + 7, 16, col, "<", `data-act="val:${i}:-1"`);
+        h += U.textRight(576, y + 7, 16, col, r.value, 220).replace("<div ", `<div data-act="val:${i}:1" `);
+        h += U.text(584, y + 7, 16, col, ">", `data-act="val:${i}:1"`);
+      } else {
+        h += `<div class="t s16 ${on ? "acc" : ""}" style="right:${640 - 594}px;top:${y + 7}px" data-act="row:${i}">${U.esc(r.value)}</div>`;
+      }
+    });
+    let y = 96 + rows.length * 34 + 8;
+    const s = this.settings;
+    if (this.info && !this.info.hasDevKey) {
+      h += U.textFit(40, y, 15, "accent", 560, "This build has no ScreenScraper developer key: it cannot scrape.");
+      y += 22;
+    }
+    if (s?.signedIn && this.account) {
+      const a = this.account;
+      const quota = a.maxRequestsPerDay ? `${num(a.requestsToday)} of ${num(a.maxRequestsPerDay)} requests today` : `${num(a.requestsToday)} requests today`;
+      h += U.textFit(40, y, 15, "black", 560, `Signed in as ${s.ssUser}: ${quota}, ${a.maxThreads} thread${a.maxThreads === 1 ? "" : "s"}.`);
+    } else if (s?.signedIn) {
+      h += U.textFit(40, y, 15, "black", 560, `Signed in as ${s.ssUser}${this.accountErr ? ` (${this.accountErr})` : ""}.`);
+    } else if (this.info?.hasDevKey) {
+      h += U.textFit(40, y, 15, "black", 560, "Not signed in: ScreenScraper allows fewer requests without a free account.");
+    }
+    if (this.info) h += U.text(10, 457, 12, "mgrey", `X7 Game Scraper ${this.info.version}  ·  Data from ScreenScraper.fr`);
+    const row = rows[this.setSel];
+    return { body: h, hints: [["A", row && !row.cycle ? (s?.signedIn ? "ACCOUNT" : "SIGN IN") : "CHANGE"]] };
+  }
+
+  /** a text field like the search page's: C_TRIG with a white inside */
+  /** reserve: room kept free at the right end, for a button */
+  private field(x: number, y: number, w: number, hgt: number, size: U.Size, value: string, focus: boolean, placeholder: string, act: string, reserve = 0): string {
+    let h = U.rr(x, y, w, hgt, 10, U.C.trig, `data-act="${act}"`);
+    h += U.rr(x + 2, y + 2, w - 4, hgt - 4, 8, U.C.white, `data-act="${act}"`);
+    const ty = y + Math.round((hgt - size * 1.17) / 2);
+    if (value) {
+      const tw = U.textWidth(size, value);
+      const room = w - 24 - reserve;
+      const off = tw > room ? tw - room + 2 : 0;
+      h += `<div style="position:absolute;left:${x + 2}px;top:${y + 2}px;width:${w - 4 - reserve}px;height:${hgt - 4}px;overflow:hidden;pointer-events:none">`;
+      h += U.text(10 - off, ty - y - 2, size, "black", value);
+      if (focus) h += U.fill(10 - off + tw + 2, (hgt - 4) / 2 - size * 0.6, 2, size * 1.2, U.C.accent);
+      h += `</div>`;
+    } else {
+      h += `<div style="pointer-events:none">${U.text(x + 12, ty, size, "mgrey", placeholder)}</div>`;
+      if (focus) h += U.fill(x + 12, y + hgt / 2 - size * 0.6, 2, size * 1.2, U.C.accent);
+    }
+    return h;
+  }
+
+  private panelHtml(p: Panel): { body: string; hints: [string, string][] } | null {
+    switch (p.kind) {
+      case "options": {
+        const s = this.sys();
+        const g = this.games[this.selGame];
+        const info: string[] = [];
+        let title = "";
+        if (p.home && s) {
+          title = s.name;
+          info.push(`${num(s.games)} game${s.games === 1 ? "" : "s"}, ${num(s.labels)} with stickers`);
+        } else if (g) {
+          title = g.name;
+          info.push(`System: ${this.systems.find((x) => x.folder === this.gamesFolder)?.name ?? this.gamesFolder}`);
+          info.push(`File: ${g.rel}`);
+          info.push(`Size: ${bytes(g.size)}`);
+          info.push(`Sticker: ${g.hasLabel ? "yes" : "none yet"}`);
+        }
+        const rows = this.optionRows(p.home);
+        p.sel = Math.min(p.sel, rows.length - 1);
+        const hgt = 70 + 22 * info.length + 34 * rows.length;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.textFit(110, T + 16, 20, "black", 420, title);
+        info.forEach((l, i) => (h += U.textFit(110, T + 48 + i * 22, 15, "black", 420, l)));
+        h += this.rows(100, T + 48 + info.length * 22 + 10, 440, 34, rows, p.sel);
+        return { body: h, hints: [["B", "CLOSE"], ["A", "SELECT"]] };
+      }
+      case "remove": {
+        const g = this.games[this.selGame];
+        const hgt = 70 + 22 * 3 + 34 * 2;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.text(110, T + 16, 20, "black", "Remove this sticker?");
+        h += U.textFit(110, T + 48, 15, "black", 420, `"${g?.name ?? ""}"`);
+        h += U.textFit(110, T + 70, 15, "black", 420, "Its label file is removed from X7DATA.");
+        h += U.textFit(110, T + 92, 15, "black", 420, "The game and its gamelist.xml entry stay.");
+        h += this.rows(100, T + 124, 440, 34, ["Cancel", "Remove"], p.sel);
+        return { body: h, hints: [["B", "CANCEL"], ["A", "SELECT"]] };
+      }
+      case "message": {
+        const lines: [string, boolean][] = [];
+        p.lines.forEach((l, i) => U.wrap(15, 420, l).slice(0, 4).forEach((w) => lines.push([w, i < p.accent])));
+        const hgt = 70 + 22 * lines.length + 34;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.textFit(110, T + 16, 20, "black", 420, p.title);
+        lines.forEach(([l, acc], i) => (h += U.textFit(110, T + 48 + i * 22, 15, acc ? "accent" : "black", 420, l)));
+        h += this.rows(100, T + 48 + lines.length * 22 + 10, 440, 34, ["OK"], 0);
+        return { body: h, hints: [["A", "OK"]] };
+      }
+      case "signin": {
+        const rows = this.signinRows();
+        const err = p.error ? U.wrap(15, 420, p.error).slice(0, 3) : [];
+        const hgt = 48 + 30 + 24 + 44 + 24 + 44 + 22 * err.length + 4 + 34 * rows.length + 8;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.text(110, T + 16, 20, "black", "ScreenScraper account");
+        let y = T + 48;
+        h += U.textFit(110, y, 15, "black", 420, p.busy ? "Signing in…" : "Your free account at screenscraper.fr: more requests a day.");
+        y += 30;
+        h += U.text(110, y, 15, "black", "User name");
+        y += 24;
+        h += this.field(100, y, 440, 34, 16, p.user, !p.busy && p.field === 0, "", "field:0");
+        y += 44;
+        h += U.text(110, y, 15, "black", "Password");
+        y += 24;
+        h += this.field(100, y, 440, 34, 16, "•".repeat([...p.pass].length), !p.busy && p.field === 1, "", "field:1");
+        y += 44;
+        for (const l of err) {
+          h += U.textFit(110, y, 15, "accent", 420, l);
+          y += 22;
+        }
+        h += this.rows(100, y + 4, 440, 34, rows, p.focus - 2);
+        return { body: h, hints: [["B", "CLOSE"], ["A", p.focus < 2 ? "NEXT" : "SELECT"]] };
+      }
+      case "search": {
+        let h = "";
+        // the count beside the title; anything else (searching, nothing
+        // found, an error) under the field
+        const count = p.hits.length ? p.note : "";
+        const countW = count ? U.textWidth(12, count) + 12 : 0;
+        h += U.textFit(40, 62, 20, "black", 560 - countW, `Find on ScreenScraper: ${p.title}`);
+        if (count) h += U.textRight(600, 69, 12, "mgrey", count, 200);
+        h += this.field(40, 96, 560, 40, 20, p.text, p.focus === "field", "Type a name", "field:0", 96);
+        h += U.rr(510, 100, 86, 32, 16, U.C.trig, 'data-act="search" title="Enter"');
+        h += `<div style="pointer-events:none">${U.textCenter(553, 107, 16, "accent", p.busy ? "…" : "Search")}</div>`;
+        if (!p.hits.length && p.note) U.wrap(15, 560, p.note).slice(0, 4).forEach((l, i) => (h += U.textFit(40, 152 + i * 22, 15, "black", 560, l)));
+        const win = Math.max(0, Math.min(p.sel - 2, p.hits.length - 5));
+        for (let i = win; i < p.hits.length && i < win + 5; i++) {
+          const hit = p.hits[i];
+          const y = 148 + (i - win) * 32;
+          const on = i === p.sel && p.focus === "list";
+          if (on) h += U.rr(40, y, 560, 30, 8, U.C.trig);
+          const right = [hit.year, hit.system].filter(Boolean).join("  ·  ");
+          const maxw = 536 - (right ? U.textWidth(12, right) + 12 : 0);
+          h += `<div class="hit" data-act="row:${i}" style="left:40px;top:${y}px;width:560px;height:30px"></div>`;
+          h += U.textFit(52, y + 7, 16, on ? "accent" : "black", maxw, hit.name || `#${hit.id}`, 'style="pointer-events:none"');
+          if (right) h += U.textRight(588, y + 9, 12, "mgrey", right);
+        }
+        const hints: [string, string][] = p.focus === "field" ? [["B", "BACK"], ["A", "SEARCH"]] : [["B", "TYPE"], ["A", "USE THIS GAME"]];
+        return { body: h, hints };
+      }
+    }
+  }
+
+  private renderUI(now: number) {
+    // the keyboard follows the panel, however it changed
+    if (this.typingFor !== this.panel) {
+      this.typingFor = this.panel;
+      this.syncTyping();
+    }
+    let h = this.header();
+    let hints: [string, string][] = [];
+    const searchPage = this.panel?.kind === "search";
+    if (!searchPage) {
+      const page = this.page === "games" ? this.gamesPage(now) : this.page === "card" ? this.cardPage() : this.settingsPage();
+      h += page.body;
+      hints = page.hints;
+    }
+    if (this.panel) {
+      const p = this.panelHtml(this.panel);
+      if (p) {
+        if (this.panel.kind !== "search") h += `<div class="backdrop" data-act="backdrop"></div>`;
+        h += p.body;
+        hints = p.hints;
+      }
+    }
+    // the scrape's progress, where the console shows its toasts
+    if (this.job) {
+      const j = this.job;
+      const label = j.total ? `Scraping ${num(j.done)}/${num(j.total)}${j.name ? `  ·  ${j.name}` : ""}` : "Getting ready to scrape…";
+      h += U.rr(100, 419, 440, 30, 10, U.C.grey);
+      h += U.textCenter(320, 424, 15, "black", label, 410);
+      if (j.total) h += `<div class="bar" style="left:110px;top:444px;width:${Math.round((420 * j.done) / j.total)}px"></div>`;
+      if (!this.panel || this.panel.kind === "message") hints = hints.filter(([b]) => b !== "START");
+    }
+    if (this.toast) {
+      const tw = U.textWidth(15, this.toast);
+      const w = Math.min(600, tw + 24);
+      const y = this.job ? 385 : 419;
+      h += U.rr(320 - w / 2, y, w, 30, 10, U.C.grey);
+      h += U.textCenter(320, y + 6, 15, "black", this.toast, 576);
+    }
+    h += U.hints(hints);
+    this.ui.innerHTML = h;
+  }
+}
