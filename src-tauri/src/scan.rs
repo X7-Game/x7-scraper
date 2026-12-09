@@ -38,7 +38,7 @@ pub struct Game {
 }
 
 const HIDDEN_EXT: &[&str] = &[
-    "txt", "nfo", "xml", "json", "jpg", "jpeg", "png", "gif", "bmp", "pdf", "md", "htm", "html",
+    "txt", "nfo", "xml", "json", "jpg", "jpeg", "png", "gif", "bmp", "pdf", "htm", "html",
     "srm", "sav", "state", "cfg", "ini", "db", "lpl", "mcr", "mcd", "mc", "eep", "fla", "rtc",
     "auto", "sta", "state0", "state1", "state2", "state3", "state4", "state5", "state6", "state7",
     "state8", "state9",
@@ -70,12 +70,22 @@ fn save_like(name: &str) -> bool {
         && x[5..].bytes().all(|b| b.is_ascii_digit())
 }
 
-pub fn hidden(name: &str) -> bool {
+/// md_roms(): the system folder whose .md files are roms (picodrive runs
+/// them); everywhere else .md is Markdown, a read-me and never a game
+fn md_roms(sys_dir: &Path) -> bool {
+    sys_dir.file_name().is_some_and(|n| n == "megadrive")
+}
+
+/// hidden(); md: the folder is the Mega Drive one (md_roms())
+pub fn hidden(name: &str, md: bool) -> bool {
     if name.starts_with('.') {
         return true;
     }
     let Some(x) = ext(name) else { return false };
     if HIDDEN_EXT.iter().any(|s| x.eq_ignore_ascii_case(s)) {
+        return true;
+    }
+    if !md && x.eq_ignore_ascii_case("md") {
         return true;
     }
     save_like(name)
@@ -101,9 +111,10 @@ fn casecmp(a: &str, b: &str) -> Ordering {
     fa.cmp(fb)
 }
 
-/// read_dir(): the entries the frontend would list, sorted by name;
-/// the bool: a CD sheet is present
-fn read_dir(path: &Path) -> (Vec<Ent>, bool) {
+/// read_dir(): the entries the frontend would list, sorted by name; md:
+/// the system is the Mega Drive one (hidden()); the bool: a CD sheet is
+/// present
+fn read_dir(path: &Path, md: bool) -> (Vec<Ent>, bool) {
     let mut out = Vec::new();
     let mut cd = false;
     let Ok(rd) = fs::read_dir(path) else {
@@ -113,7 +124,7 @@ fn read_dir(path: &Path) -> (Vec<Ent>, bool) {
         let Ok(name) = de.file_name().into_string() else {
             continue; // not UTF-8: the console could not show it either
         };
-        if hidden(&name) {
+        if hidden(&name, md) {
             continue;
         }
         // follows links like stat()
@@ -206,12 +217,13 @@ pub fn label_path(sys_dir: &Path, key: &str) -> PathBuf {
 /// The games of roms/<folder> (sys_dir), with the gamelist names applied
 /// and sorted like the console sorts them.
 pub fn scan(sys_dir: &Path) -> Vec<Game> {
-    let (ents, cd) = read_dir(sys_dir);
+    let md = md_roms(sys_dir);
+    let (ents, cd) = read_dir(sys_dir, md);
     let mut games = Vec::new();
     for e in &ents {
         if e.dir {
             let sub = sys_dir.join(&e.name);
-            let (inner, icd) = read_dir(&sub);
+            let (inner, icd) = read_dir(&sub, md);
             let mut start: Option<&Ent> = None;
             for p in START_PRI {
                 start = inner.iter().find(|i| !i.dir && ext_is(&i.name, p));
@@ -279,11 +291,12 @@ pub fn count(sys_dir: &Path) -> (usize, usize) {
 }
 
 fn scan_keys(sys_dir: &Path) -> Vec<String> {
-    let (ents, cd) = read_dir(sys_dir);
+    let md = md_roms(sys_dir);
+    let (ents, cd) = read_dir(sys_dir, md);
     let mut keys = Vec::new();
     for e in &ents {
         if e.dir {
-            let (inner, icd) = read_dir(&sys_dir.join(&e.name));
+            let (inner, icd) = read_dir(&sys_dir.join(&e.name), md);
             if inner
                 .iter()
                 .any(|i| !i.dir && (START_PRI.iter().any(|p| ext_is(&i.name, p)) || !(icd && ext_is_track(&i.name))))
@@ -315,12 +328,16 @@ mod tests {
 
     #[test]
     fn hidden_files() {
-        assert!(hidden("save.srm"));
-        assert!(hidden("x.state12"));
-        assert!(hidden("gamelist.xml"));
-        assert!(hidden(".DS_Store"));
-        assert!(!hidden("game.zip"));
-        assert!(!hidden("game.statex"));
+        assert!(hidden("save.srm", false));
+        assert!(hidden("x.state12", false));
+        assert!(hidden("gamelist.xml", false));
+        assert!(hidden(".DS_Store", false));
+        assert!(!hidden("game.zip", false));
+        assert!(!hidden("game.statex", false));
+        // .md: Mega Drive roms in roms/megadrive, a read-me elsewhere
+        assert!(hidden("README.md", false));
+        assert!(!hidden("Sonic (USA, Europe).md", true));
+        assert!(hidden("Sonic.srm", true));
     }
 
     #[test]
@@ -342,5 +359,22 @@ mod tests {
         assert_eq!(g[2].rel, "Final Fantasy VII (USA)/FF7.m3u");
         assert_eq!(count(&dir).0, 3);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn md_roms_only_in_megadrive() {
+        let roms = std::env::temp_dir().join(format!("x7md-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&roms);
+        for sys in ["megadrive", "snes"] {
+            fs::create_dir_all(roms.join(sys).join("Pack (USA)")).unwrap();
+            fs::write(roms.join(sys).join("Sonic (USA, Europe).md"), "x").unwrap();
+            fs::write(roms.join(sys).join("Pack (USA)/Pack (USA).md"), "x").unwrap();
+        }
+        let keys = |sys: &str| scan(&roms.join(sys)).into_iter().map(|g| g.key).collect::<Vec<_>>();
+        assert_eq!(keys("megadrive"), ["Pack (USA)", "Sonic (USA, Europe).md"]);
+        assert!(keys("snes").is_empty());
+        assert_eq!(count(&roms.join("megadrive")).0, 2);
+        assert_eq!(count(&roms.join("snes")).0, 0);
+        let _ = fs::remove_dir_all(&roms);
     }
 }

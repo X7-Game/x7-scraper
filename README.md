@@ -110,9 +110,10 @@ For each game it asks ScreenScraper:
 
 ### Things to know
 
-- The console hides files ending in `.md`, so it does not list Mega Drive
-  games named `*.md`. The app skips them too. Rename them to `.gen` or `.smd`
-  to see them on the console.
+- Files ending in `.md` are games only in `roms/megadrive`, where they are
+  Mega Drive ROMs. Anywhere else they are read-me files, and neither the
+  console nor the app lists them. Older X7 Game builds hide every `.md`
+  file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
   and stops with a message when the day's quota runs out.
 
