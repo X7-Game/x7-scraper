@@ -30,8 +30,8 @@ jobs:
   check:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -71,8 +71,8 @@ jobs:
       X7_SS_DEVPASSWORD: ${{ secrets.X7_SS_DEVPASSWORD }}
       X7_SS_SOFTNAME: ${{ secrets.X7_SS_SOFTNAME }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -97,7 +97,7 @@ jobs:
         run: npm run tauri build -- ${{ matrix.args }}
       - name: Upload the app
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: x7-scraper-${{ matrix.name }}
           if-no-files-found: error
