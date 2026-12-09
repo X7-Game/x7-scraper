@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "X7 Game Scraper",
-        "width": 960,
-        "height": 720,
+        "width": 800,
+        "height": 600,
         "minWidth": 640,
         "minHeight": 480,
         "center": true,

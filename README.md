@@ -58,7 +58,8 @@ page.
 | L2 / R2 | Page Up / Page Down | The bar under the games | Jump by letter, or drag through the list |
 
 Every hint at the bottom of the window is a button too. A gamepad works,
-laid out like the console's: B at the bottom, A on the right.
+laid out like the console's: B at the bottom, A on the right. Ctrl + and
+Ctrl − make everything bigger or smaller (see *Interface size* below).
 
 ### Options for a game
 
@@ -79,6 +80,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
 | Threads | How many games to scrape at once. *Auto* uses what your account allows. |
+| Interface size | The size of the window's contents: 100% is the console's own size, up to 200%. *Fit window* fills the window. Ctrl + and Ctrl − change it too, as does Ctrl with the mouse wheel; Ctrl 0 goes back to 100%. |
 
 ## What the app writes on the card
 

@@ -31,8 +31,14 @@ pub struct Settings {
     pub hash_limit_mb: u64,
     /// 0: as many as ScreenScraper allows the account
     pub threads: u32,
+    /// the interface size in percent of the frontend's 640x480; 0: fit
+    /// the window
+    pub ui_scale: u32,
     pub last_card: Option<String>,
 }
+
+/// the interface sizes on offer (0: fit the window)
+pub const UI_SCALES: [u32; 6] = [100, 125, 150, 175, 200, 0];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -46,6 +52,7 @@ impl Default for Settings {
             metadata: true,
             hash_limit_mb: 128,
             threads: 0,
+            ui_scale: 100,
             last_card: None,
         }
     }
@@ -64,6 +71,7 @@ pub struct SettingsView {
     pub metadata: bool,
     pub hash_limit_mb: u64,
     pub threads: u32,
+    pub ui_scale: u32,
     pub last_card: Option<String>,
 }
 
@@ -78,6 +86,7 @@ pub struct SettingsPatch {
     pub metadata: Option<bool>,
     pub hash_limit_mb: Option<u64>,
     pub threads: Option<u32>,
+    pub ui_scale: Option<u32>,
 }
 
 impl Settings {
@@ -92,6 +101,7 @@ impl Settings {
             metadata: self.metadata,
             hash_limit_mb: self.hash_limit_mb,
             threads: self.threads,
+            ui_scale: self.ui_scale,
             last_card: self.last_card.clone(),
         }
     }
@@ -119,6 +129,11 @@ impl Settings {
         }
         if let Some(v) = p.threads {
             self.threads = v.min(16);
+        }
+        if let Some(v) = p.ui_scale {
+            if UI_SCALES.contains(&v) {
+                self.ui_scale = v;
+            }
         }
     }
 

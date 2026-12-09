@@ -86,6 +86,7 @@ export class Input {
       "wheel",
       (e) => {
         e.preventDefault();
+        if (e.ctrlKey) return; // the interface size
         const now = performance.now();
         if (now - this.wheelAt > 250) this.wheelAcc = 0;
         this.wheelAt = now;

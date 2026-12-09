@@ -30,6 +30,8 @@ export interface Settings {
   metadata: boolean;
   hashLimitMb: number;
   threads: number;
+  /** percent of 640x480; 0: fit the window */
+  uiScale: number;
   lastCard: string | null;
 }
 

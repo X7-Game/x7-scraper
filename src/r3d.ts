@@ -115,6 +115,9 @@ uniform vec3 uCamC;
 uniform vec2 uDistF;
 uniform vec3 uItem;
 uniform vec2 uPc;
+// the console's screen inside the canvas: its left and top, and half the
+// canvas's size (all in console pixels)
+uniform vec4 uScreen;
 out vec3 vWorld;
 out vec3 vCol;
 out vec2 vUV;
@@ -135,7 +138,7 @@ void main() {
   float py = uDistF.y * y1 / d;
   float sx = uItem.x + uItem.z * (px - uPc.x);
   float sy = uItem.y - uItem.z * (py - uPc.y);
-  vec2 ndc = vec2(sx / 160.0 - 1.0, 1.0 - sy / 120.0);
+  vec2 ndc = vec2((sx + uScreen.x) / uScreen.z - 1.0, 1.0 - (sy + uScreen.y) / uScreen.w);
   float zn = clamp(d / 4000.0, 0.0, 1.0) * 2.0 - 1.0;
   gl_Position = vec4(ndc * d, zn * d, d);
 }`;
@@ -188,8 +191,13 @@ export class R3D {
   gl: WebGL2RenderingContext;
   prog: WebGLProgram;
   u: Record<string, WebGLUniformLocation | null> = {};
+  /** the canvas's size and where the console's 320x240 screen sits in it */
+  w = 320;
+  h = 240;
+  ox = 0;
+  oy = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", {
       antialias: false,
       depth: true,
@@ -215,7 +223,7 @@ export class R3D {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "link");
     this.prog = p;
-    for (const n of ["uRot", "uOff", "uCamRot", "uCamC", "uDistF", "uItem", "uPc", "uTex", "uHasTex", "uTexSize", "uCrop", "uFallback", "uEye"])
+    for (const n of ["uRot", "uOff", "uCamRot", "uCamC", "uDistF", "uItem", "uPc", "uScreen", "uTex", "uHasTex", "uTexSize", "uCrop", "uFallback", "uEye"])
       this.u[n] = gl.getUniformLocation(p, n);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -264,13 +272,27 @@ export class R3D {
     this.gl.deleteTexture(t.tex);
   }
 
+  /**
+   * A canvas wider or taller than the console's screen: ox, oy console
+   * pixels around it on each side, so what lies past its edges shows.
+   */
+  resize(ox: number, oy: number) {
+    this.ox = ox;
+    this.oy = oy;
+    this.w = 320 + 2 * ox;
+    this.h = 240 + 2 * oy;
+    if (this.canvas.width !== this.w) this.canvas.width = this.w;
+    if (this.canvas.height !== this.h) this.canvas.height = this.h;
+  }
+
   begin() {
     const gl = this.gl;
-    gl.viewport(0, 0, 320, 240);
+    gl.viewport(0, 0, this.w, this.h);
     gl.clearColor(1, 1, 1, 1);
     gl.clearDepth(1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.prog);
+    gl.uniform4f(this.u.uScreen, this.ox, this.oy, this.w / 2, this.h / 2);
   }
 
   draw(it: Item) {

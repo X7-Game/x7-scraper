@@ -40,10 +40,11 @@ body {
   width: 640px;
   height: 480px;
   transform-origin: 0 0;
-  background: var(--white);
   overflow: hidden;
 }
 
+/* the 3D view: the console's 320x240 at half the stage's resolution,
+   widened to the whole window around the stage (placed by fitStage()) */
 #lo {
   position: absolute;
   left: 0;

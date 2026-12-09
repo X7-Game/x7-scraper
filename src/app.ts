@@ -63,6 +63,8 @@ const STICKERS: [Settings["sticker"], string][] = [
   ["box-label", "Box front, then label"],
 ];
 const HASH_LIMITS = [32, 64, 128, 256, 512, 1024, 4096];
+/** the interface sizes (percent of 640x480; 0: fit the window) */
+const UI_SCALES = [100, 125, 150, 175, 200, 0];
 
 const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
 const easeIn = (f: number) => clamp01(f) ** 2;
@@ -147,6 +149,7 @@ export class App {
   private scrub: { x0: number; x1: number } | null = null;
   private scrubbing = false;
   private typingFor: Panel | null = null;
+  private zoomAt = 0;
   private gameCams = new Map<string, Cam>();
 
   constructor() {
@@ -163,6 +166,25 @@ export class App {
     window.addEventListener("mouseup", () => (this.scrubbing = false));
     stage.addEventListener("contextmenu", () => this.rightClick());
     window.addEventListener("resize", () => this.fitStage());
+    window.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const d = e.key === "+" || e.key === "=" ? 1 : e.key === "-" || e.key === "_" ? -1 : e.key === "0" ? 0 : null;
+      if (d === null) return;
+      e.preventDefault();
+      this.zoom(d);
+    });
+    window.addEventListener(
+      "wheel",
+      (e) => {
+        if (!e.ctrlKey) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (performance.now() - this.zoomAt < 150) return;
+        this.zoomAt = performance.now();
+        this.zoom(e.deltaY < 0 ? 1 : -1);
+      },
+      { passive: false, capture: true },
+    );
     this.fitStage();
   }
 
@@ -177,17 +199,76 @@ export class App {
     } catch (e) {
       this.say(errText(e));
     }
+    this.fitStage();
     await this.refreshCards(true);
     this.refreshAccount();
     window.setInterval(() => this.refreshCards(false), 3000);
     requestAnimationFrame((t) => this.frame(t));
   }
 
+  /**
+   * The stage at the chosen interface size, centred; shrunk when the
+   * window is smaller than that. "Fit window" fills the window.
+   */
   private fitStage() {
     const stage = document.getElementById("stage")!;
-    const s = Math.min(window.innerWidth / 640, window.innerHeight / 480);
-    const x = (window.innerWidth - 640 * s) / 2, y = (window.innerHeight - 480 * s) / 2;
+    const fitS = Math.min(window.innerWidth / 640, window.innerHeight / 480);
+    const want = this.settings?.uiScale ?? 100;
+    const s = want > 0 ? Math.min(fitS, want / 100) : fitS;
+    const x = Math.round((window.innerWidth - 640 * s) / 2), y = Math.round((window.innerHeight - 480 * s) / 2);
     stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    // the 3D view fills the window around the stage, in whole console
+    // pixels, so the carousel runs on past the stage's edges
+    const px = 2 * s;
+    const ox = Math.ceil(x / px), oy = Math.ceil(y / px);
+    this.r.resize(ox, oy);
+    const lo = this.r.gl.canvas as HTMLCanvasElement;
+    lo.style.left = `${x - ox * px}px`;
+    lo.style.top = `${y - oy * px}px`;
+    lo.style.width = `${this.r.w * px}px`;
+    lo.style.height = `${this.r.h * px}px`;
+  }
+
+  /** how far the carousels reach: past the stage when the window is wider */
+  private reach(step: number): number {
+    return 1.75 + this.r.ox / step;
+  }
+
+  /** how far items slide in and out: off the whole window */
+  private slide(): number {
+    return 200 + this.r.oy;
+  }
+
+  /** Ctrl +, Ctrl -, Ctrl 0 and Ctrl + wheel: the interface size */
+  private zoom(d: number) {
+    const s = this.settings;
+    if (!s) return;
+    const sizes = UI_SCALES.filter((v) => v > 0);
+    let next: number;
+    if (d === 0) next = 100;
+    else {
+      // from "fit window", step from the size the window shows now
+      const cur = s.uiScale || Math.round((100 * Math.min(window.innerWidth / 640, window.innerHeight / 480)) / 25) * 25;
+      const i = sizes.findIndex((v) => v >= cur);
+      const at = i < 0 ? sizes.length - 1 : i;
+      next = sizes[Math.max(0, Math.min(sizes.length - 1, sizes[at] === cur ? at + d : d > 0 ? at : at - 1))];
+    }
+    if (next === s.uiScale) return;
+    this.setUiScale(next);
+    this.say(`Interface size ${next}%`, 1200);
+  }
+
+  private async setUiScale(v: number) {
+    if (!this.settings) return;
+    this.settings.uiScale = v;
+    this.fitStage();
+    this.dirty = true;
+    try {
+      this.settings = await api.setSettings({ uiScale: v });
+    } catch (e) {
+      this.say(errText(e));
+    }
+    this.fitStage();
   }
 
   private say(t: string, ms = 2600) {
@@ -934,6 +1015,7 @@ export class App {
       { label: "Details in gamelist.xml", value: s.metadata ? "On" : "Off", cycle: true },
       { label: "Read checksums of files up to", value: s.hashLimitMb >= 1024 ? `${s.hashLimitMb / 1024} GB` : `${s.hashLimitMb} MB`, cycle: true },
       { label: "Threads", value: s.threads ? String(s.threads) : `Auto${this.account ? ` (${this.account.maxThreads})` : ""}`, cycle: true },
+      { label: "Interface size", value: s.uiScale ? `${s.uiScale}%` : "Fit window", cycle: true },
     ];
   }
 
@@ -972,6 +1054,8 @@ export class App {
       case 7:
         patch = { threads: step([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.min(8, s.threads)) };
         break;
+      case 8:
+        return this.setUiScale(step(UI_SCALES, UI_SCALES.includes(s.uiScale) ? s.uiScale : 100));
     }
     Object.assign(s, patch);
     this.dirty = true;
@@ -1072,7 +1156,7 @@ export class App {
     const out: Item[] = [];
     this.systems.forEach((s, i) => {
       const o = i - this.scroll;
-      if (Math.abs(o) >= 1.75) return;
+      if (Math.abs(o) >= this.reach(170)) return;
       const dy = yoff(o);
       if (dy === null) return;
       const m = systemModel(s.model);
@@ -1094,7 +1178,7 @@ export class App {
     if (!m || !cam) return [];
     const near = this.games
       .map((g, i) => ({ g, i, o: i - this.gscroll }))
-      .filter((e) => Math.abs(e.o) < 1.75)
+      .filter((e) => Math.abs(e.o) < this.reach(130))
       .sort((a, b) => Math.abs(a.o) - Math.abs(b.o));
     return near.map(({ g, o }) => {
       const [x, y, scale] = gameSlot(o);
@@ -1109,6 +1193,7 @@ export class App {
     this.r.begin();
     if (this.page !== "games" || !this.card || this.panel?.kind === "search") return;
     const t = this.transT;
+    const D = this.slide();
     let items: Item[] = [];
     switch (this.g) {
       case "home":
@@ -1119,18 +1204,18 @@ export class App {
         // come down into their slots
         items = this.homeItems((o) => {
           const p = clamp01((t - 0.05 * Math.min(Math.abs(o), 1)) / 0.35);
-          return p >= 1 ? null : 200 * easeIn(p);
-        }).concat(this.gameItems(-200 * (1 - easeOut(clamp01((t - 0.35) / 0.35)))));
+          return p >= 1 ? null : D * easeIn(p);
+        }).concat(this.gameItems(-D * (1 - easeOut(clamp01((t - 0.35) / 0.35)))));
         break;
       case "game":
         items = this.gameItems(0);
         break;
       case "toHome": {
-        const up = -200 * easeIn(clamp01(t / 0.3));
-        items = (up <= -200 ? [] : this.gameItems(up)).concat(
+        const up = -D * easeIn(clamp01(t / 0.3));
+        items = (up <= -D ? [] : this.gameItems(up)).concat(
           this.homeItems((o) => {
             const p = clamp01((t - 0.3 - 0.05 * (1 - Math.min(Math.abs(o), 1))) / 0.35);
-            return p <= 0 ? null : 200 * (1 - easeOut(p));
+            return p <= 0 ? null : D * (1 - easeOut(p));
           }),
         );
         break;
