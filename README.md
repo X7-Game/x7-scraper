@@ -15,21 +15,30 @@ macOS and Linux.
 
 ## Install
 
-Download the app for your system from the
-[Releases](https://github.com/X7-Game/x7-scraper/releases) page:
+There is nothing to install. Download the app for your system from the
+[Releases](https://github.com/X7-Game/x7-scraper/releases) page, put it
+anywhere and run it:
 
-| System | File |
-|---|---|
-| Windows | `.msi` or `-setup.exe` |
-| macOS (Intel and Apple silicon) | `.dmg` |
-| Linux | `.AppImage`, `.deb` or `.rpm` |
+| System | File | |
+|---|---|---|
+| Windows 10 and 11 | `X7-Game-Scraper-…-windows-x64.zip` | Unzip it and run *X7 Game Scraper.exe*. |
+| macOS (Intel and Apple silicon) | `X7-Game-Scraper-…-macos-universal.zip` | Unzip it and open *X7 Game Scraper*. Move it to *Applications* if you like. |
+| Linux (x86-64) | `X7-Game-Scraper-…-linux-x86_64.AppImage` | Make it executable (`chmod +x`) and run it. |
+
+To update, replace the file with the new one. To remove the app, delete it,
+and its settings folder if you like (see [Your data](#your-data)).
 
 The builds are not signed, so your system warns you the first time:
 - **Windows:** in the SmartScreen dialog, choose *More info*, then *Run anyway*.
-- **macOS:** right-click the app and choose *Open*. Or allow it under
-  *System Settings > Privacy & Security*.
-- **Linux:** make the AppImage executable (`chmod +x`) and run it. It needs
-  WebKitGTK 4.1, which most current distributions include.
+  The app uses Microsoft's WebView2, which comes with Windows 11 and current
+  Windows 10. If the app does not open, get the
+  [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
+  from Microsoft.
+- **macOS:** macOS says it cannot check the developer. Open *System Settings >
+  Privacy & Security* and choose *Open Anyway* (on macOS 14 and older you can
+  also right-click the app and choose *Open*).
+- **Linux:** the AppImage needs WebKitGTK 4.1, which most current
+  distributions include.
 
 ## Use
 
@@ -141,8 +150,12 @@ system.
 
 ```sh
 npm install
-npm run tauri dev      # run it
-npm run tauri build    # make the installers
+npm run tauri dev                           # run it
+
+# build the portable app, as the releases have it
+npm run tauri build -- --no-bundle          # Windows: src-tauri/target/release/x7-scraper.exe
+npm run tauri build -- --bundles app        # macOS: the .app
+npm run tauri build -- --bundles appimage   # Linux: the AppImage
 ```
 
 `npm run check` type-checks the front end. `cargo test --manifest-path
@@ -174,9 +187,11 @@ can recover it from a build, as with any program that ships one.
 ### Releases
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) tests every push
-and pull request. On `main` it builds the Windows, macOS and Linux apps and
-keeps them as workflow artifacts. A `v*` tag builds them into a draft release,
-which is published by hand.
+and pull request. On `main` it builds the portable Windows, macOS and Linux
+apps and keeps them as workflow artifacts. A `v*` tag builds them into a
+draft release, which is published by hand. A tag with a hyphen, such as
+`v0.2.0-beta.1`, makes it a pre-release. The macOS app is signed ad hoc (not
+with a developer certificate), which Apple silicon Macs need to open it.
 
 ## Source layout
 

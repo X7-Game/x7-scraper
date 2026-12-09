@@ -34,6 +34,9 @@
     "longDescription": "Scrapes cartridge and disc stickers, names and details for the games on an X7 Game SD card from ScreenScraper.fr, in the formats the X7 Game frontend reads.",
     "copyright": "GPL-3.0-or-later",
     "license": "GPL-3.0-or-later",
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
