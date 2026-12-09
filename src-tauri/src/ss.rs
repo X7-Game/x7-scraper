@@ -104,6 +104,60 @@ pub fn text(v: &Value) -> String {
     }
 }
 
+/// one pass of HTML entity decoding: &quot; &amp; &#039; &#x27; ...
+fn decode_once(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest[1..].find(';').map(|e| e + 1).filter(|&e| e <= 10);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "quot" => Some('"'),
+                "amp" => Some('&'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "nbsp" => Some(' '),
+                _ => {
+                    let n = if let Some(h) = name.strip_prefix("#x").or(name.strip_prefix("#X")) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        name.strip_prefix('#').and_then(|d| d.parse().ok())
+                    };
+                    n.and_then(char::from_u32)
+                }
+            };
+            c.map(|c| (c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of a name or description as people read it: ScreenScraper
+/// sends some with HTML entities (now and then twice over, "&amp;quot;"),
+/// and with Windows line ends.
+pub fn clean(s: &str) -> String {
+    let mut t = decode_once(s);
+    if t.contains('&') && t != s {
+        t = decode_once(&t);
+    }
+    t.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+}
+
 /// ScreenScraper's JSON sometimes has trailing commas: drop every comma
 /// that only whitespace separates from a closing bracket (outside strings)
 fn strip_trailing_commas(s: &str) -> String {
@@ -489,7 +543,7 @@ pub fn game_name(j: &Value, order: &[String]) -> Option<String> {
     by_order(&noms, "region", order)
         .map(|v| text(&v["text"]))
         .or_else(|| Some(text(&j["nom"])))
-        .map(|s| s.trim().to_string())
+        .map(|s| clean(&s))
         .filter(|s| !s.is_empty())
 }
 
@@ -504,7 +558,7 @@ fn lang_order(lang: &str) -> Vec<String> {
 pub fn game_desc(j: &Value, lang: &str) -> Option<String> {
     let syn = arr(&j["synopsis"]);
     by_order(&syn, "langue", &lang_order(lang))
-        .map(|v| text(&v["text"]).trim().to_string())
+        .map(|v| clean(&text(&v["text"])))
         .filter(|s| !s.is_empty())
 }
 
@@ -548,7 +602,7 @@ pub fn game_genre(j: &Value, lang: &str) -> Option<String> {
         .or(genres.first())?;
     let noms = arr(&g["noms"]);
     by_order(&noms, "langue", &lang_order(lang))
-        .map(|v| text(&v["text"]).trim().to_string())
+        .map(|v| clean(&text(&v["text"])))
         .filter(|s| !s.is_empty())
 }
 
@@ -564,7 +618,7 @@ pub fn game_rating(j: &Value) -> Option<String> {
 }
 
 pub fn game_simple(j: &Value, key: &str) -> Option<String> {
-    let s = text(&j[key]).trim().to_string();
+    let s = clean(&text(&j[key]));
     (!s.is_empty()).then_some(s)
 }
 
@@ -655,6 +709,18 @@ mod tests {
         let s = "{\"a\": [1, 2,],\n\t\t\"b\": \"x,]\",\n}";
         let v: Value = serde_json::from_str(&strip_trailing_commas(s)).unwrap();
         assert_eq!(v["b"], "x,]");
+    }
+
+    #[test]
+    fn decodes_entities() {
+        assert_eq!(clean("in &quot;Practice&quot; mode"), "in \"Practice\" mode");
+        assert_eq!(clean("Tom &amp; Jerry"), "Tom & Jerry");
+        assert_eq!(clean("Link&#039;s Awakening"), "Link's Awakening");
+        assert_eq!(clean("Link&#x27;s"), "Link's");
+        assert_eq!(clean("&amp;quot;twice&amp;quot;"), "\"twice\"");
+        assert_eq!(clean("AT&T & co; R&D"), "AT&T & co; R&D");
+        assert_eq!(clean("one\r\ntwo\r\n"), "one\ntwo");
+        assert_eq!(clean("&bogus; &"), "&bogus; &");
     }
 
     #[test]
