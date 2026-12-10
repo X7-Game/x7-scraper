@@ -119,6 +119,12 @@ fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
         "box-label" => vec!["box-2D", "support-texture"],
         _ => vec!["support-texture", "box-2D"],
     };
+    // the arcade board (fbneo): an arcade game's "box" on ScreenScraper
+    // is a flyer or a photo of the cabinet, never a box. The neogeo
+    // folder's cartridges keep it: there it is the AES box.
+    if sys.model == "arcade" {
+        v.retain(|k| *k != "box-2D");
+    }
     if sys.arcade {
         v.push(TITLE);
     }
@@ -500,7 +506,8 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", snes), ["support-texture", "box-2D"]);
         assert_eq!(sticker_kinds("label", snes), ["support-texture"]);
         assert_eq!(sticker_kinds("box-label", snes), ["box-2D", "support-texture"]);
-        assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "box-2D", "sstitle"]);
+        assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "sstitle"]);
+        assert_eq!(sticker_kinds("box-label", fbneo), ["support-texture", "sstitle"]);
         assert_eq!(sticker_kinds("label", fbneo), ["support-texture", "sstitle"]);
         let neogeo = systems::by_folder("neogeo").unwrap();
         assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);

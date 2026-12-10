@@ -84,7 +84,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 |---|---|
 | Preferred region | Which region's label and name to use when ScreenScraper has several. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Arcade games (`neogeo`, `fbneo`) get their title screen when ScreenScraper has neither, which is usual for arcade boards; a vertical game's title screen is shown whole, between black bars. |
+| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Arcade games (`neogeo`, `fbneo`) get their title screen when ScreenScraper has neither, which is usual for arcade boards; a vertical game's title screen is shown whole, between black bars. On the arcade board (`fbneo`) the box is never used: for arcade games, ScreenScraper's "box" is a flyer or a photo of the cabinet. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
