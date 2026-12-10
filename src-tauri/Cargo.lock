@@ -5200,7 +5200,7 @@ dependencies = [
 
 [[package]]
 name = "x7-scraper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
