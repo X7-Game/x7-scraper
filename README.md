@@ -84,7 +84,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 |---|---|
 | Preferred region | Which region's label and name to use when ScreenScraper has several. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Arcade games (`neogeo`, `fbneo`) get their title screen when ScreenScraper has neither, which is usual for arcade boards; a vertical game's title screen is shown whole, between black bars. On the arcade board (`fbneo`) the box is never used: for arcade games, ScreenScraper's "box" is a flyer or a photo of the cabinet. |
+| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Arcade games (`neogeo`, `fbneo`, `arcade`) get their title screen when ScreenScraper has neither, which is usual for arcade boards; a vertical game's title screen is shown whole, between black bars. On the arcade board (`fbneo`, `arcade`) the box is never used: for arcade games, ScreenScraper's "box" is a flyer or a photo of the cabinet. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -116,8 +116,9 @@ For each game it asks ScreenScraper:
 2. **By name**, when the checksum is not known, or the file is too big to read
    quickly. Check stickers found by name: the game page marks them *found by
    name*.
-3. For **arcade** games (`neogeo`, `fbneo`), by the zip's own checksum and
-   name, since the name is the game's short name.
+3. For **arcade** games (`neogeo`, `fbneo`, `arcade`), by the zip's own
+   checksum and name, since the name is the game's short name. `fbneo` holds
+   FinalBurn sets and `arcade` holds MAME sets.
 
 ### Things to know
 
@@ -127,7 +128,7 @@ For each game it asks ScreenScraper:
   file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
   and stops with a message when the day's quota runs out. The message says
-  how many games and which systems it did not reach (Neo Geo and Arcade are
+  how many games and which systems it did not reach (the arcade systems are
   scraped last). *Scrape the missing stickers* later carries on from there.
 
 ## Your data

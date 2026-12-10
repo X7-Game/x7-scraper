@@ -60,6 +60,8 @@ pub static SYSTEMS: &[System] = &[
     sys!("psx", "PlayStation", "psx", &[57], false),
     sys!("neogeo", "Neo Geo", "neogeo", &[142, 75], true),
     sys!("fbneo", "Arcade (CPS-1, CPS-2, Neo Geo)", "arcade", &[75, 142], true),
+    // MAME sets (roms/fbneo holds the FinalBurn sets), on the arcade board
+    sys!("arcade", "Arcade (MAME)", "arcade", &[75], true),
 ];
 
 pub fn by_folder(folder: &str) -> Option<&'static System> {
@@ -103,5 +105,6 @@ mod tests {
         }
         assert!((by_folder("snes").unwrap().aspect() - 2.2857).abs() < 1e-6);
         assert!((by_folder("fbneo").unwrap().aspect() - 1.3333).abs() < 1e-6);
+        assert!((by_folder("arcade").unwrap().aspect() - 1.3333).abs() < 1e-6);
     }
 }

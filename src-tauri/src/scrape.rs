@@ -509,6 +509,8 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "sstitle"]);
         assert_eq!(sticker_kinds("box-label", fbneo), ["support-texture", "sstitle"]);
         assert_eq!(sticker_kinds("label", fbneo), ["support-texture", "sstitle"]);
+        let mame = systems::by_folder("arcade").unwrap();
+        assert_eq!(sticker_kinds("label-box", mame), ["support-texture", "sstitle"]);
         let neogeo = systems::by_folder("neogeo").unwrap();
         assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);
     }
