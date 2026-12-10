@@ -108,23 +108,24 @@ struct Ctx {
     fatal: Mutex<Option<String>>,
 }
 
-/// ScreenScraper's title screen: the arcade games' sticker when there is
-/// no label or box (arcade boards have neither, most of the time)
+/// ScreenScraper's title screen: the arcade games' sticker (arcade boards
+/// have no label or box)
 const TITLE: &str = "sstitle";
 
 /// the picture kinds to try, in order, for the sticker setting
 fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
+    // the arcade board (fbneo, arcade): always the title screen. For an
+    // arcade game, ScreenScraper's "label" and "box" are photos of the
+    // cabinet or flyers. The neogeo folder's cartridges keep the AES
+    // label and box, then the title screen.
+    if sys.model == "arcade" {
+        return vec![TITLE];
+    }
     let mut v = match setting {
         "label" => vec!["support-texture"],
         "box-label" => vec!["box-2D", "support-texture"],
         _ => vec!["support-texture", "box-2D"],
     };
-    // the arcade board (fbneo): an arcade game's "box" on ScreenScraper
-    // is a flyer or a photo of the cabinet, never a box. The neogeo
-    // folder's cartridges keep it: there it is the AES box.
-    if sys.model == "arcade" {
-        v.retain(|k| *k != "box-2D");
-    }
     if sys.arcade {
         v.push(TITLE);
     }
@@ -506,11 +507,11 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", snes), ["support-texture", "box-2D"]);
         assert_eq!(sticker_kinds("label", snes), ["support-texture"]);
         assert_eq!(sticker_kinds("box-label", snes), ["box-2D", "support-texture"]);
-        assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "sstitle"]);
-        assert_eq!(sticker_kinds("box-label", fbneo), ["support-texture", "sstitle"]);
-        assert_eq!(sticker_kinds("label", fbneo), ["support-texture", "sstitle"]);
+        assert_eq!(sticker_kinds("label-box", fbneo), ["sstitle"]);
+        assert_eq!(sticker_kinds("box-label", fbneo), ["sstitle"]);
+        assert_eq!(sticker_kinds("label", fbneo), ["sstitle"]);
         let mame = systems::by_folder("arcade").unwrap();
-        assert_eq!(sticker_kinds("label-box", mame), ["support-texture", "sstitle"]);
+        assert_eq!(sticker_kinds("label-box", mame), ["sstitle"]);
         let neogeo = systems::by_folder("neogeo").unwrap();
         assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);
     }
