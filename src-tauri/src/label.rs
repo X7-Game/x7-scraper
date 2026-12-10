@@ -47,8 +47,25 @@ fn trim_transparent(img: &RgbaImage) -> RgbaImage {
     imageops::crop_imm(img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image()
 }
 
+/// How a picture is fitted to the label area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// a label, box or logo: centre-cropped to the area
+    Crop,
+    /// a screen (the title screen): cropped when that loses little of it,
+    /// otherwise shown whole with black bars, as a screen of that shape
+    /// would show it (a vertical game's portrait title screen)
+    Screen,
+}
+
+/// how much of the picture is lost when it is centre-cropped to `aspect`
+fn crop_loss(w: u32, h: u32, aspect: f64) -> f64 {
+    let a = w as f64 / h as f64;
+    1.0 - (a / aspect).min(aspect / a)
+}
+
 /// The picture (PNG, JPEG, ...) as a label for the aspect: (w, h, pixels).
-pub fn convert(bytes: &[u8], aspect: f64) -> Result<(u32, u32, Vec<u16>), String> {
+pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("picture: {e}"))?;
     let rgba = trim_transparent(&img.to_rgba8());
     let (w, h) = rgba.dimensions();
@@ -62,15 +79,20 @@ pub fn convert(bytes: &[u8], aspect: f64) -> Result<(u32, u32, Vec<u16>), String
         let mix = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
         rgb.put_pixel(x, y, image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]));
     }
-    // centre-crop to the aspect of the label area
     let r = |v: f64| (v + 0.5).floor().max(1.0) as u32;
-    let (nw, nh) = if w as f64 / h as f64 > aspect {
-        (r(h as f64 * aspect).min(w), h)
+    let wide = w as f64 / h as f64 > aspect;
+    let cropped = if fit == Fit::Screen && crop_loss(w, h, aspect) > 0.10 {
+        // the whole screen on black, centred in the shape of the area
+        let (cw, ch) = if wide { (w, r(w as f64 / aspect).max(h)) } else { (r(h as f64 * aspect).max(w), h) };
+        let mut canvas = RgbImage::from_pixel(cw, ch, image::Rgb([0, 0, 0]));
+        imageops::replace(&mut canvas, &rgb, ((cw - w) / 2) as i64, ((ch - h) / 2) as i64);
+        canvas
     } else {
-        (w, r(w as f64 / aspect).min(h))
+        // centre-crop to the aspect of the label area
+        let (nw, nh) = if wide { (r(h as f64 * aspect).min(w), h) } else { (w, r(w as f64 / aspect).min(h)) };
+        let (x0, y0) = ((w - nw) / 2, (h - nh) / 2);
+        imageops::crop_imm(&rgb, x0, y0, nw, nh).to_image()
     };
-    let (x0, y0) = ((w - nw) / 2, (h - nh) / 2);
-    let cropped = imageops::crop_imm(&rgb, x0, y0, nw, nh).to_image();
     let (tw, th) = label_size(aspect);
     let small = imageops::resize(&cropped, tw, th, FilterType::Lanczos3);
     let px = small
@@ -150,12 +172,41 @@ mod tests {
         image::DynamicImage::ImageRgba8(img)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let (w, h, px) = convert(&png, 2.2857).unwrap();
+        let (w, h, px) = convert(&png, 2.2857, Fit::Crop).unwrap();
         assert_eq!((w, h), (128, 56));
         // pure red everywhere: the margin was trimmed, not composited
         assert!(px.iter().all(|&p| p == 0xF800), "{:04X}", px[0]);
         let bytes = encode(w, h, &px);
         assert!(valid_bytes(&bytes));
         assert_eq!(bytes.len(), 8 + 128 * 56 * 2);
+    }
+
+    fn png_of(w: u32, h: u32) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 255, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    #[test]
+    fn fits_screens() {
+        const BLUE: u16 = 0x001F;
+        // a vertical game's title screen (224x320) on a 4:3 sticker: whole,
+        // between black bars
+        let (w, h, px) = convert(&png_of(224, 320), 4.0 / 3.0, Fit::Screen).unwrap();
+        assert_eq!((w, h), (128, 96));
+        let at = |x: u32, y: u32| px[(y * w + x) as usize];
+        assert_eq!(at(0, 48), 0);
+        assert_eq!(at(127, 48), 0);
+        assert_eq!(at(64, 0), BLUE);
+        assert_eq!(at(64, 95), BLUE);
+        // a 320x224 screen loses little when cropped: no bars
+        let (_, _, px) = convert(&png_of(320, 224), 4.0 / 3.0, Fit::Screen).unwrap();
+        assert!(px.iter().all(|&p| p == BLUE));
+        // the same portrait picture as a label: cropped, no bars
+        let (_, _, px) = convert(&png_of(224, 320), 4.0 / 3.0, Fit::Crop).unwrap();
+        assert!(px.iter().all(|&p| p == BLUE));
     }
 }

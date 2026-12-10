@@ -468,6 +468,10 @@ export class App {
     if (f.notFound) lines.push(`${num(f.notFound)} not found on ScreenScraper`);
     if (f.errors) lines.push(`${num(f.errors)} could not be scraped (see the game for why)`);
     if (f.skipped) lines.push(`${num(f.skipped)} skipped: they have a sticker already`);
+    if (f.left) {
+      lines.push(`${num(f.left)} not reached: ${f.leftSystems.join(", ")}`);
+      lines.push("Scrape the missing stickers again to go on from there.");
+    }
     for (const w of f.warnings.slice(0, 2)) lines.push(w);
     const title = f.total === 0 ? "Nothing to scrape" : f.cancelled ? "Scraping stopped" : "Scraping finished";
     if (!lines.length) lines.push("Nothing changed");

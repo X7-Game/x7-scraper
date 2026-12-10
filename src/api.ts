@@ -113,6 +113,9 @@ export interface Finished {
   cancelled: boolean;
   message: string | null;
   warnings: string[];
+  /** stopped early: the games not reached, and their systems */
+  left: number;
+  leftSystems: string[];
 }
 
 /** the error text of a failed command */

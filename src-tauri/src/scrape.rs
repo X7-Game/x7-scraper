@@ -71,6 +71,9 @@ pub struct Finished {
     pub cancelled: bool,
     pub message: Option<String>,
     pub warnings: Vec<String>,
+    /// stopped early: the games not reached, and their systems' names
+    pub left: usize,
+    pub left_systems: Vec<String>,
 }
 
 struct Task {
@@ -105,24 +108,21 @@ struct Ctx {
     fatal: Mutex<Option<String>>,
 }
 
+/// ScreenScraper's title screen: the arcade games' sticker when there is
+/// no label or box (arcade boards have neither, most of the time)
+const TITLE: &str = "sstitle";
+
 /// the picture kinds to try, in order, for the sticker setting
 fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
-    let mut boxes = vec!["box-2D"];
-    if sys.arcade {
-        boxes.push("flyer");
-    }
-    match setting {
+    let mut v = match setting {
         "label" => vec!["support-texture"],
-        "box-label" => {
-            boxes.push("support-texture");
-            boxes
-        }
-        _ => {
-            let mut v = vec!["support-texture"];
-            v.extend(boxes);
-            v
-        }
+        "box-label" => vec!["box-2D", "support-texture"],
+        _ => vec!["support-texture", "box-2D"],
+    };
+    if sys.arcade {
+        v.push(TITLE);
     }
+    v
 }
 
 /// the text to search ScreenScraper for: the name the file gives
@@ -233,7 +233,8 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
             Err(_) => continue,
         };
         let aspect = sys.aspect();
-        let conv = tokio::task::spawn_blocking(move || label::convert(&bytes, aspect)).await;
+        let fit = if kind == TITLE { label::Fit::Screen } else { label::Fit::Crop };
+        let conv = tokio::task::spawn_blocking(move || label::convert(&bytes, aspect, fit)).await;
         let Ok(Ok((w, h, px))) = conv else { continue };
         let data = label::encode(w, h, &px);
         let path = scan::label_path(&sys_dir, &t.game.key);
@@ -295,7 +296,7 @@ async fn worker(ctx: Arc<Ctx>) {
             }
             Outcome::NoPicture(m, bn) => {
                 ctx.result.lock().unwrap().no_picture += 1;
-                ("nopicture", Some("ScreenScraper has no label or box picture".to_string()), None, Some(m), bn)
+                ("nopicture", Some("ScreenScraper has no picture for the sticker".to_string()), None, Some(m), bn)
             }
             Outcome::NotFound => {
                 ctx.result.lock().unwrap().not_found += 1;
@@ -471,6 +472,17 @@ pub async fn run(
     }
     let mut fin = ctx.result.lock().unwrap().clone();
     fin.cancelled = cancel.load(Ordering::SeqCst);
+    // stopped early: what was not reached (the systems in scrape order)
+    {
+        let queue = ctx.queue.lock().unwrap();
+        fin.left = queue.len();
+        for t in queue.iter() {
+            let name = systems::by_folder(&t.folder).map_or(t.folder.as_str(), |s| s.name).to_string();
+            if !fin.left_systems.contains(&name) {
+                fin.left_systems.push(name);
+            }
+        }
+    }
     if let Some(m) = ctx.fatal.lock().unwrap().clone() {
         fin.message = Some(m);
     }
@@ -488,6 +500,9 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", snes), ["support-texture", "box-2D"]);
         assert_eq!(sticker_kinds("label", snes), ["support-texture"]);
         assert_eq!(sticker_kinds("box-label", snes), ["box-2D", "support-texture"]);
-        assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "box-2D", "flyer"]);
+        assert_eq!(sticker_kinds("label-box", fbneo), ["support-texture", "box-2D", "sstitle"]);
+        assert_eq!(sticker_kinds("label", fbneo), ["support-texture", "sstitle"]);
+        let neogeo = systems::by_folder("neogeo").unwrap();
+        assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);
     }
 }

@@ -84,7 +84,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 |---|---|
 | Preferred region | Which region's label and name to use when ScreenScraper has several. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. For arcade games, the flyer comes last. |
+| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Arcade games (`neogeo`, `fbneo`) get their title screen when ScreenScraper has neither, which is usual for arcade boards; a vertical game's title screen is shown whole, between black bars. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -126,7 +126,9 @@ For each game it asks ScreenScraper:
   console nor the app lists them. Older X7 Game builds hide every `.md`
   file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
-  and stops with a message when the day's quota runs out.
+  and stops with a message when the day's quota runs out. The message says
+  how many games and which systems it did not reach (Neo Geo and Arcade are
+  scraped last). *Scrape the missing stickers* later carries on from there.
 
 ## Your data
 
