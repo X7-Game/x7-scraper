@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A scrape: for each game, find it on ScreenScraper (by checksums, then by
 //! name), turn its label (or box front) into roms/<system>/media/x7/<key>.x7l
-//! and collect its name and details; when a system's games are done, merge
-//! them into its gamelist.xml. The window follows along through events:
+//! and collect its name and details; when ScreenScraper has no picture, or
+//! does not know the game, or cannot be used, the free sources are asked
+//! for the box front (the title screen for the arcade boards): libretro's
+//! thumbnails, LaunchBox and TheGamesDB, the ones MainUI uses (freeart).
+//! When a system's games are done, their details are merged into its
+//! gamelist.xml. The window follows along through events:
 //!
 //!   scrape-started   { total }
-//!   scrape-progress  { done, total, folder, key, name, status, message, label }
+//!   scrape-status    { message }   (getting ready: database downloads)
+//!   scrape-progress  { done, total, folder, key, name, status, source,
+//!                      byName, message, label }
 //!   scrape-finished  { found, noPicture, notFound, errors, skipped, total,
-//!                      cancelled, message, warnings }
+//!                      cancelled, message, warnings, left, leftSystems,
+//!                      bySource }
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -19,8 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+use crate::freeart::{self, boxart_match, FreeArt, Kind};
 use crate::gamelist::{self, GameMeta, WriteOptions};
-use crate::hash;
+use crate::hash::{self, RomInfo};
 use crate::label;
 use crate::regions;
 use crate::scan::{self, Game};
@@ -53,6 +61,8 @@ pub struct Progress {
     pub name: String,
     /// "sticker", "nopicture", "notfound", "error"
     pub status: String,
+    /// where the sticker came from (its name), for "sticker"
+    pub source: Option<String>,
     pub by_name: bool,
     pub message: Option<String>,
     /// the new label file, base64, for the window to show at once
@@ -74,6 +84,8 @@ pub struct Finished {
     /// stopped early: the games not reached, and their systems' names
     pub left: usize,
     pub left_systems: Vec<String>,
+    /// the stickers made, by source (its name), in the sources' order
+    pub by_source: Vec<(String, usize)>,
 }
 
 struct Task {
@@ -82,7 +94,9 @@ struct Task {
 }
 
 enum Outcome {
-    Sticker(GameMeta, Vec<u8>, bool),
+    /// the details (when ScreenScraper knew the game), the label file,
+    /// found by name, the source id
+    Sticker(Option<GameMeta>, Vec<u8>, bool, &'static str),
     NoPicture(GameMeta, bool),
     NotFound,
     Error(String),
@@ -96,7 +110,13 @@ struct SysAcc {
 struct Ctx {
     app: AppHandle,
     card: PathBuf,
-    client: Client,
+    /// ScreenScraper, when it is one of the sources and this build has a
+    /// developer key
+    client: Option<Client>,
+    /// set when ScreenScraper refused the account (quota, sign-in,
+    /// closed) while free sources are on: they go on without it
+    ss_off: AtomicBool,
+    free: FreeArt,
     settings: Settings,
     cancel: Arc<AtomicBool>,
     game_id: Option<String>,
@@ -106,6 +126,35 @@ struct Ctx {
     total: usize,
     result: Mutex<Finished>,
     fatal: Mutex<Option<String>>,
+    by_source: Mutex<HashMap<&'static str, usize>>,
+}
+
+impl Ctx {
+    /// ScreenScraper, while it may be asked
+    fn ss(&self) -> Option<&Client> {
+        if self.ss_off.load(Ordering::SeqCst) {
+            None
+        } else {
+            self.client.as_ref()
+        }
+    }
+
+    /// ScreenScraper refused the account. With free sources on it is left
+    /// out for the rest of the scrape (said once); otherwise the scrape
+    /// stops (Err).
+    fn ss_refused(&self, why: String) -> Result<(), String> {
+        if self.free.is_empty() {
+            return Err(why);
+        }
+        if !self.ss_off.swap(true, Ordering::SeqCst) {
+            self.result
+                .lock()
+                .unwrap()
+                .warnings
+                .insert(0, format!("ScreenScraper was left out: {why}"));
+        }
+        Ok(())
+    }
 }
 
 /// ScreenScraper's title screen: the arcade games' sticker (arcade boards
@@ -132,12 +181,36 @@ fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
     v
 }
 
+/// the picture the free sources are asked for: the title screen for the
+/// arcade boards, else the box front, which "Label only" rules out
+fn free_kind(setting: &str, sys: &System) -> Option<Kind> {
+    if sys.board {
+        Some(Kind::Title)
+    } else if setting == "label" {
+        None
+    } else {
+        Some(Kind::Box)
+    }
+}
+
 /// the text to search ScreenScraper for: the name the file gives
 fn search_name(g: &Game) -> String {
     let n = g.file_name_title.replace(['_', '.'], " ");
     let n = n.trim();
     // "Legend of Zelda, The - ..." -> "Legend of Zelda - ..."
     n.replace(", The", "").replace(", the", "")
+}
+
+/// the game's name to match the free sources' pictures by title: its file
+/// (or sub-folder) name without the extension
+fn file_stem(g: &Game) -> String {
+    if g.sub_folder {
+        return g.key.clone();
+    }
+    match g.key.rfind('.') {
+        Some(i) if i > 0 => g.key[..i].to_string(),
+        _ => g.key.clone(),
+    }
 }
 
 fn meta_of(j: &Value, t: &Task, order: &[String], lang: &str) -> GameMeta {
@@ -156,31 +229,45 @@ fn meta_of(j: &Value, t: &Task, order: &[String], lang: &str) -> GameMeta {
     }
 }
 
-/// find the game: the user's pick, the checksums, then the name
-async fn find(ctx: &Ctx, sys: &System, t: &Task) -> Result<Result<Option<(Value, bool)>, String>, String> {
+/// What reading the game file gave: the description ScreenScraper is
+/// sent, or why it could not be read.
+async fn read_rom(ctx: &Ctx, sys: &System, t: &Task) -> Result<RomInfo, String> {
+    let file = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
+    let limit = ctx.settings.hash_limit_mb.saturating_mul(1 << 20);
+    let arcade = sys.arcade;
+    match tokio::task::spawn_blocking(move || hash::rom_info(&file, arcade, limit)).await {
+        Ok(Ok(r)) => Ok(r),
+        Ok(Err(e)) => Err(format!("reading the game file: {e}")),
+        Err(_) => Err("reading the game file failed".into()),
+    }
+}
+
+/// find the game on ScreenScraper: the user's pick, the checksums, then
+/// the name. Err: ScreenScraper refused the account (the whole scrape);
+/// Ok(Err): this game failed.
+async fn find(
+    ctx: &Ctx,
+    client: &Client,
+    sys: &System,
+    t: &Task,
+    rom: Option<&RomInfo>,
+) -> Result<Result<Option<(Value, bool)>, String>, String> {
     if let Some(id) = &ctx.game_id {
-        return match ctx.client.game_by_id(sys.ss_ids[0], id).await {
+        return match client.game_by_id(sys.ss_ids[0], id).await {
             Ok(j) => Ok(Ok(j.map(|j| (j, false)))),
             Err(SsError::Fatal(m)) => Err(m),
             Err(SsError::NotFound) => Ok(Ok(None)),
             Err(SsError::Other(m)) => Ok(Err(m)),
         };
     }
-    let file = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
-    let limit = ctx.settings.hash_limit_mb.saturating_mul(1 << 20);
-    let arcade = sys.arcade;
-    let rom = tokio::task::spawn_blocking(move || hash::rom_info(&file, arcade, limit)).await;
-    let rom = match rom {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return Ok(Err(format!("reading the game file: {e}"))),
-        Err(_) => return Ok(Err("reading the game file failed".into())),
-    };
-    for &sid in sys.ss_ids {
-        match ctx.client.game_by_rom(sid, &rom).await {
-            Ok(Some(j)) => return Ok(Ok(Some((j, false)))),
-            Ok(None) | Err(SsError::NotFound) => {}
-            Err(SsError::Fatal(m)) => return Err(m),
-            Err(SsError::Other(m)) => return Ok(Err(m)),
+    if let Some(rom) = rom {
+        for &sid in sys.ss_ids {
+            match client.game_by_rom(sid, rom).await {
+                Ok(Some(j)) => return Ok(Ok(Some((j, false)))),
+                Ok(None) | Err(SsError::NotFound) => {}
+                Err(SsError::Fatal(m)) => return Err(m),
+                Err(SsError::Other(m)) => return Ok(Err(m)),
+            }
         }
     }
     // arcade sets are known by their set name only: no name search
@@ -191,7 +278,7 @@ async fn find(ctx: &Ctx, sys: &System, t: &Task) -> Result<Result<Option<(Value,
     if q.chars().count() < 2 {
         return Ok(Ok(None));
     }
-    let list = match ctx.client.search(sys.ss_ids[0], &q).await {
+    let list = match client.search(sys.ss_ids[0], &q).await {
         Ok(l) => l,
         Err(SsError::Fatal(m)) => return Err(m),
         Err(_) => return Ok(Ok(None)),
@@ -203,13 +290,35 @@ async fn find(ctx: &Ctx, sys: &System, t: &Task) -> Result<Result<Option<(Value,
     let Some(mut j) = hit else { return Ok(Ok(None)) };
     if !j["medias"].is_array() && !j["medias"].is_object() {
         let id = ss::game_id(&j);
-        match ctx.client.game_by_id(sys.ss_ids[0], &id).await {
+        match client.game_by_id(sys.ss_ids[0], &id).await {
             Ok(Some(full)) => j = full,
             Err(SsError::Fatal(m)) => return Err(m),
             _ => {}
         }
     }
     Ok(Ok(Some((j, true))))
+}
+
+/// the picture as the game's label file on the card: the file's bytes;
+/// Ok(None) when the picture could not be read
+async fn write_sticker(
+    ctx: &Ctx,
+    sys: &System,
+    t: &Task,
+    bytes: Vec<u8>,
+    fit: label::Fit,
+) -> Result<Option<Vec<u8>>, String> {
+    let aspect = sys.aspect();
+    let conv = tokio::task::spawn_blocking(move || label::convert(&bytes, aspect, fit)).await;
+    let Ok(Ok((w, h, px))) = conv else { return Ok(None) };
+    let data = label::encode(w, h, &px);
+    let path = scan::label_path(&ctx.card.join("roms").join(&t.folder), &t.game.key);
+    path.parent()
+        .map(std::fs::create_dir_all)
+        .unwrap_or(Ok(()))
+        .and_then(|_| gamelist::write_atomic(&path, &data))
+        .map_err(|e| format!("writing the sticker to the card: {e}"))?;
+    Ok(Some(data))
 }
 
 async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
@@ -223,39 +332,85 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         }
     }
     let order = regions::order(&file_regions, &ctx.settings.region);
-    let (j, by_name) = match find(ctx, sys, t).await? {
-        Ok(Some(found)) => found,
-        Ok(None) => return Ok(Outcome::NotFound),
-        Err(m) => return Ok(Outcome::Error(m)),
-    };
-    let meta = meta_of(&j, t, &order, &ctx.settings.language);
 
-    let sys_dir = ctx.card.join("roms").join(&t.folder);
-    for kind in sticker_kinds(&ctx.settings.sticker, sys) {
-        let Some(url) = ss::media_url(&j, kind, &order) else { continue };
-        let bytes = match ctx.client.download(&url).await {
-            Ok(Some(b)) => b,
-            Ok(None) => continue,
-            Err(SsError::Fatal(m)) => return Err(m),
-            Err(_) => continue,
+    // 1. ScreenScraper: the game, its details and its picture
+    let mut meta: Option<GameMeta> = None;
+    let mut by_name = false;
+    let mut ss_err: Option<String> = None;
+    let mut crc: Option<String> = None;
+    if let Some(client) = ctx.ss() {
+        let rom = if ctx.game_id.is_some() {
+            None
+        } else {
+            match read_rom(ctx, sys, t).await {
+                Ok(r) => Some(r),
+                Err(e) => return Ok(Outcome::Error(e)),
+            }
         };
-        let aspect = sys.aspect();
-        let fit = if kind == TITLE { label::Fit::Screen } else { label::Fit::Crop };
-        let conv = tokio::task::spawn_blocking(move || label::convert(&bytes, aspect, fit)).await;
-        let Ok(Ok((w, h, px))) = conv else { continue };
-        let data = label::encode(w, h, &px);
-        let path = scan::label_path(&sys_dir, &t.game.key);
-        let write = path
-            .parent()
-            .map(std::fs::create_dir_all)
-            .unwrap_or(Ok(()))
-            .and_then(|_| gamelist::write_atomic(&path, &data));
-        if let Err(e) = write {
-            return Ok(Outcome::Error(format!("writing the sticker to the card: {e}")));
+        // the checksum of the game itself (not of an arcade set's zip)
+        // spares the free sources reading the file again
+        if !sys.arcade {
+            crc = rom.as_ref().and_then(|r| r.crc.clone());
         }
-        return Ok(Outcome::Sticker(meta, data, by_name));
+        match find(ctx, client, sys, t, rom.as_ref()).await {
+            Ok(Ok(Some((j, bn)))) => {
+                by_name = bn;
+                let m = meta_of(&j, t, &order, &ctx.settings.language);
+                for kind in sticker_kinds(&ctx.settings.sticker, sys) {
+                    let Some(url) = ss::media_url(&j, kind, &order) else { continue };
+                    let bytes = match client.download(&url).await {
+                        Ok(Some(b)) => b,
+                        Ok(None) => continue,
+                        Err(SsError::Fatal(why)) => {
+                            ctx.ss_refused(why)?;
+                            break;
+                        }
+                        Err(_) => continue,
+                    };
+                    let fit = if kind == TITLE { label::Fit::Screen } else { label::Fit::Crop };
+                    match write_sticker(ctx, sys, t, bytes, fit).await {
+                        Ok(Some(data)) => return Ok(Outcome::Sticker(Some(m), data, by_name, "ss")),
+                        Ok(None) => continue,
+                        Err(e) => return Ok(Outcome::Error(e)),
+                    }
+                }
+                meta = Some(m);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => ss_err = Some(e),
+            Err(why) => ctx.ss_refused(why)?,
+        }
+    } else if ctx.client.is_some() && ctx.settings.sources.iter().any(|s| s == "ss") && !ctx.free.supports(&t.folder) {
+        // only ScreenScraper covers this system, and it was left out
+        return Ok(Outcome::Error("ScreenScraper was left out of this scrape".into()));
     }
-    Ok(Outcome::NoPicture(meta, by_name))
+
+    // 2. the free sources: the box front (the title screen of a board)
+    if let Some(kind) = free_kind(&ctx.settings.sticker, sys).filter(|_| ctx.free.supports(&t.folder)) {
+        let path = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
+        let prefs = boxart_match::region_prefs(&regions::order(&[], &ctx.settings.region));
+        let fit = if kind == Kind::Title { label::Fit::Screen } else { label::Fit::Crop };
+        match ctx.free.find(&t.folder, &path, &file_stem(&t.game), kind, &prefs, crc.as_deref()).await {
+            Ok(Some(art)) => match write_sticker(ctx, sys, t, art.bytes, fit).await {
+                Ok(Some(data)) => return Ok(Outcome::Sticker(meta, data, by_name, art.source)),
+                Ok(None) => {}
+                Err(e) => return Ok(Outcome::Error(e)),
+            },
+            Ok(None) => {}
+            Err(e) => {
+                if meta.is_none() && ss_err.is_none() {
+                    ss_err = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(m) = meta {
+        return Ok(Outcome::NoPicture(m, by_name));
+    }
+    match ss_err {
+        Some(e) => Ok(Outcome::Error(e)),
+        None => Ok(Outcome::NotFound),
+    }
 }
 
 async fn flush(ctx: &Ctx, folder: &str, metas: Vec<GameMeta>) {
@@ -295,23 +450,24 @@ async fn worker(ctx: Arc<Ctx>) {
                 break;
             }
         };
-        let (status, message, label_b64, meta, by_name) = match outcome {
-            Outcome::Sticker(m, data, bn) => {
+        let (status, source, message, label_b64, meta, by_name) = match outcome {
+            Outcome::Sticker(m, data, bn, src) => {
                 ctx.result.lock().unwrap().found += 1;
+                *ctx.by_source.lock().unwrap().entry(src).or_default() += 1;
                 let b = base64::engine::general_purpose::STANDARD.encode(&data);
-                ("sticker", None, Some(b), Some(m), bn)
+                ("sticker", Some(freeart::source_name(src).to_string()), None, Some(b), m, bn)
             }
             Outcome::NoPicture(m, bn) => {
                 ctx.result.lock().unwrap().no_picture += 1;
-                ("nopicture", Some("ScreenScraper has no picture for the sticker".to_string()), None, Some(m), bn)
+                ("nopicture", None, Some("Found, but no source has a picture for the sticker".to_string()), None, Some(m), bn)
             }
             Outcome::NotFound => {
                 ctx.result.lock().unwrap().not_found += 1;
-                ("notfound", None, None, None, false)
+                ("notfound", None, None, None, None, false)
             }
             Outcome::Error(e) => {
                 ctx.result.lock().unwrap().errors += 1;
-                ("error", Some(e), None, None, false)
+                ("error", None, Some(e), None, None, false)
             }
         };
         let name = meta
@@ -340,6 +496,7 @@ async fn worker(ctx: Arc<Ctx>) {
                 key: task.game.key.clone(),
                 name,
                 status: status.into(),
+                source,
                 by_name,
                 message,
                 label: label_b64,
@@ -381,11 +538,16 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize) {
     (out, skipped)
 }
 
+fn finish(app: &AppHandle, fin: Finished) {
+    let _ = app.emit("scrape-finished", fin);
+}
+
 pub async fn run(
     app: AppHandle,
     card: PathBuf,
+    cache: PathBuf,
     settings: Settings,
-    client: Client,
+    client: Option<Client>,
     req: ScrapeRequest,
     cancel: Arc<AtomicBool>,
 ) {
@@ -403,40 +565,79 @@ pub async fn run(
         } else {
             "No games to scrape".into()
         });
-        let _ = app.emit("scrape-finished", fin);
-        return;
+        return finish(&app, fin);
+    }
+    let free = match FreeArt::new(&cache, &settings.sources) {
+        Ok(f) => f,
+        Err(e) => {
+            fin.message = Some(e);
+            return finish(&app, fin);
+        }
+    };
+
+    // ScreenScraper's account: the threads and the pace it may use.
+    // Without one, its anonymous pace: one thread, the default interval
+    // (ssuserInfos needs a signed-in user). Without ScreenScraper, the
+    // free sources' own threads.
+    let mut threads = if settings.threads > 0 { settings.threads } else { 4 }.clamp(1, 8);
+    let mut ss_off = false;
+    if let Some(client) = &client {
+        threads = 1;
+        let account = if client.signed_in() {
+            client.user_info().await
+        } else {
+            Err(SsError::Other("not signed in".into()))
+        };
+        let refused = match account {
+            Ok(u) => {
+                threads = if settings.threads > 0 {
+                    settings.threads.min(u.max_threads)
+                } else {
+                    u.max_threads
+                }
+                .clamp(1, 8);
+                client.set_rate(u.max_requests_per_min, threads);
+                (u.max_requests_per_day > 0 && u.requests_today >= u.max_requests_per_day)
+                    .then(|| "Your ScreenScraper quota for today is used up. Try again tomorrow.".to_string())
+            }
+            Err(SsError::Fatal(m)) => Some(m),
+            Err(_) => {
+                client.set_rate(0, 1);
+                None
+            }
+        };
+        if let Some(why) = refused {
+            if free.is_empty() {
+                fin.message = Some(why);
+                return finish(&app, fin);
+            }
+            fin.warnings.push(format!("ScreenScraper was left out: {why}"));
+            ss_off = true;
+            threads = if settings.threads > 0 { settings.threads } else { 4 }.clamp(1, 8);
+        }
     }
 
-    // the account: the threads and the pace it may use. Without one,
-    // ScreenScraper's anonymous pace: one thread, the default interval
-    // (ssuserInfos needs a signed-in user).
-    let mut threads = 1u32;
-    let account = if client.signed_in() {
-        client.user_info().await
-    } else {
-        Err(SsError::Other("not signed in".into()))
-    };
-    match account {
-        Ok(u) => {
-            if u.max_requests_per_day > 0 && u.requests_today >= u.max_requests_per_day {
-                fin.message = Some("Your ScreenScraper quota for today is used up. Try again tomorrow.".into());
-                let _ = app.emit("scrape-finished", fin);
-                return;
+    // the databases the free sources match against, before the games
+    let mut folders: Vec<String> = list.iter().map(|t| t.folder.clone()).collect();
+    folders.dedup();
+    if !free.is_empty() {
+        let app2 = app.clone();
+        let say = move |m: String| {
+            let _ = app2.emit("scrape-status", serde_json::json!({ "message": m }));
+        };
+        let w = free.prepare(&folders, &say, &cancel).await;
+        fin.warnings.extend(w);
+        if cancel.load(Ordering::SeqCst) {
+            fin.cancelled = true;
+            fin.left = total;
+            for t in &list {
+                let n = systems::by_folder(&t.folder).map_or(t.folder.as_str(), |s| s.name).to_string();
+                if !fin.left_systems.contains(&n) {
+                    fin.left_systems.push(n);
+                }
             }
-            threads = if settings.threads > 0 {
-                settings.threads.min(u.max_threads)
-            } else {
-                u.max_threads
-            }
-            .clamp(1, 8);
-            client.set_rate(u.max_requests_per_min, threads);
+            return finish(&app, fin);
         }
-        Err(SsError::Fatal(m)) => {
-            fin.message = Some(m);
-            let _ = app.emit("scrape-finished", fin);
-            return;
-        }
-        Err(_) => client.set_rate(0, 1),
     }
 
     let mut acc: HashMap<String, SysAcc> = HashMap::new();
@@ -449,6 +650,8 @@ pub async fn run(
         app: app.clone(),
         card,
         client,
+        ss_off: AtomicBool::new(ss_off),
+        free,
         settings,
         cancel: cancel.clone(),
         game_id: req.game_id.clone(),
@@ -458,6 +661,7 @@ pub async fn run(
         total,
         result: Mutex::new(fin),
         fatal: Mutex::new(None),
+        by_source: Mutex::new(HashMap::new()),
     });
     let mut handles = Vec::new();
     for _ in 0..threads {
@@ -479,6 +683,13 @@ pub async fn run(
     }
     let mut fin = ctx.result.lock().unwrap().clone();
     fin.cancelled = cancel.load(Ordering::SeqCst);
+    {
+        let by = ctx.by_source.lock().unwrap();
+        fin.by_source = freeart::SOURCES
+            .iter()
+            .filter_map(|(id, name)| by.get(id).map(|n| (name.to_string(), *n)))
+            .collect();
+    }
     // stopped early: what was not reached (the systems in scrape order)
     {
         let queue = ctx.queue.lock().unwrap();
@@ -493,7 +704,7 @@ pub async fn run(
     if let Some(m) = ctx.fatal.lock().unwrap().clone() {
         fin.message = Some(m);
     }
-    let _ = app.emit("scrape-finished", fin);
+    finish(&app, fin);
 }
 
 #[cfg(test)]
@@ -514,5 +725,34 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", mame), ["sstitle"]);
         let neogeo = systems::by_folder("neogeo").unwrap();
         assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);
+    }
+
+    #[test]
+    fn free_source_pictures() {
+        let snes = systems::by_folder("snes").unwrap();
+        let mame = systems::by_folder("mame").unwrap();
+        let neogeo = systems::by_folder("neogeo").unwrap();
+        assert_eq!(free_kind("label-box", snes), Some(Kind::Box));
+        assert_eq!(free_kind("box-label", snes), Some(Kind::Box));
+        // "Label only": no box fronts from anywhere
+        assert_eq!(free_kind("label", snes), None);
+        assert_eq!(free_kind("label", mame), Some(Kind::Title));
+        assert_eq!(free_kind("label-box", neogeo), Some(Kind::Box));
+    }
+
+    #[test]
+    fn stems() {
+        let g = |key: &str, sub: bool| Game {
+            key: key.into(),
+            rel: key.into(),
+            name: String::new(),
+            file_name_title: String::new(),
+            size: 0,
+            has_label: false,
+            sub_folder: sub,
+        };
+        assert_eq!(file_stem(&g("Tetris (World).gb", false)), "Tetris (World)");
+        assert_eq!(file_stem(&g("Final Fantasy VII (USA)", true)), "Final Fantasy VII (USA)");
+        assert_eq!(file_stem(&g("sf2.zip", false)), "sf2");
     }
 }

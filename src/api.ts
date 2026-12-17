@@ -17,6 +17,8 @@ export interface AppInfo {
   hasDevKey: boolean;
   regions: [string, string][];
   languages: [string, string][];
+  /** the picture sources: [id, name], in the order they are tried */
+  sources: [string, string][];
   systems: SystemInfo[];
 }
 
@@ -32,6 +34,8 @@ export interface Settings {
   threads: number;
   /** percent of 640x480; 0: fit the window */
   uiScale: number;
+  /** the picture sources turned on (ids of AppInfo.sources) */
+  sources: string[];
   lastCard: string | null;
 }
 
@@ -98,6 +102,8 @@ export interface Progress {
   key: string;
   name: string;
   status: "sticker" | "nopicture" | "notfound" | "error";
+  /** the source of the sticker (its name) */
+  source: string | null;
   byName: boolean;
   message: string | null;
   label: string | null;
@@ -116,6 +122,8 @@ export interface Finished {
   /** stopped early: the games not reached, and their systems */
   left: number;
   leftSystems: string[];
+  /** the stickers made, by source: [name, count] */
+  bySource: [string, number][];
 }
 
 /** the error text of a failed command */
@@ -149,11 +157,14 @@ export const api = {
 
 export function onScrape(handlers: {
   started: (total: number) => void;
+  /** getting ready: the free sources' database downloads */
+  status: (message: string) => void;
   progress: (p: Progress) => void;
   finished: (f: Finished) => void;
 }): Promise<UnlistenFn[]> {
   return Promise.all([
     listen<{ total: number }>("scrape-started", (e) => handlers.started(e.payload.total)),
+    listen<{ message: string }>("scrape-status", (e) => handlers.status(e.payload.message)),
     listen<Progress>("scrape-progress", (e) => handlers.progress(e.payload)),
     listen<Finished>("scrape-finished", (e) => handlers.finished(e.payload)),
   ]);

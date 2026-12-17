@@ -31,6 +31,7 @@ type GState = "home" | "toGame" | "game" | "toHome";
 type Panel =
   | { kind: "options"; home: boolean; sel: number }
   | { kind: "remove"; sel: number }
+  | { kind: "sources"; sel: number }
   // focus: 0, 1 the fields, 2.. the rows; field: the field typing goes to
   | { kind: "signin"; user: string; pass: string; focus: number; field: number; error: string; busy: boolean }
   | { kind: "message"; title: string; lines: string[]; accent: number }
@@ -52,6 +53,8 @@ interface Job {
   done: number;
   name: string;
   folder: string;
+  /** getting ready (the databases' downloads), until the first game */
+  status?: string;
 }
 
 const PAGES: Page[] = ["games", "card", "settings"];
@@ -191,6 +194,10 @@ export class App {
   async start() {
     await onScrape({
       started: (t) => this.onStarted(t),
+      status: (m) => {
+        if (this.job) this.job.status = m;
+        this.dirty = true;
+      },
       progress: (p) => this.onProgress(p),
       finished: (f) => this.onFinished(f),
     });
@@ -423,11 +430,13 @@ export class App {
     this.job.done = p.done;
     this.job.name = p.name;
     this.job.folder = p.folder;
+    this.job.status = undefined;
     const id = `${p.folder}/${p.key}`;
+    const from = `Sticker from ${p.source ?? "ScreenScraper"}`;
     const status: Record<Progress["status"], string> = {
-      sticker: p.byName ? "Sticker from ScreenScraper (found by name: check it)" : "Sticker from ScreenScraper",
-      nopicture: "Found, but ScreenScraper has no picture",
-      notfound: "Not found on ScreenScraper",
+      sticker: p.byName ? `${from} (found by name: check it)` : from,
+      nopicture: "Found, but no source has a picture",
+      notfound: "Not found in the picture sources",
       error: p.message ?? "Error",
     };
     this.lastStatus.set(id, status[p.status]);
@@ -463,9 +472,12 @@ export class App {
       lines.push(f.message);
       accent = 1;
     }
-    if (f.found) lines.push(`${num(f.found)} sticker${f.found === 1 ? "" : "s"} made`);
+    if (f.found) {
+      const by = f.bySource.length > 1 ? ` (${f.bySource.map(([n, c]) => `${n} ${num(c)}`).join(", ")})` : f.bySource.length ? ` from ${f.bySource[0][0]}` : "";
+      lines.push(`${num(f.found)} sticker${f.found === 1 ? "" : "s"} made${by}`);
+    }
     if (f.noPicture) lines.push(`${num(f.noPicture)} found without a picture`);
-    if (f.notFound) lines.push(`${num(f.notFound)} not found on ScreenScraper`);
+    if (f.notFound) lines.push(`${num(f.notFound)} not found in the picture sources`);
     if (f.errors) lines.push(`${num(f.errors)} could not be scraped (see the game for why)`);
     if (f.skipped) lines.push(`${num(f.skipped)} skipped: they have a sticker already`);
     if (f.left) {
@@ -610,7 +622,7 @@ export class App {
   private hoverRow(i: number) {
     const p = this.panel;
     let changed = true;
-    if (p?.kind === "options" || p?.kind === "remove") {
+    if (p?.kind === "options" || p?.kind === "remove" || p?.kind === "sources") {
       changed = p.sel !== i;
       p.sel = i;
     } else if (p?.kind === "signin") {
@@ -634,7 +646,7 @@ export class App {
 
   private clickRow(i: number) {
     const p = this.panel;
-    if (p?.kind === "options" || p?.kind === "remove") p.sel = i;
+    if (p?.kind === "options" || p?.kind === "remove" || p?.kind === "sources") p.sel = i;
     else if (p?.kind === "signin") p.focus = i + 2;
     else if (p?.kind === "search") {
       p.sel = i;
@@ -766,6 +778,14 @@ export class App {
       case "message":
         if (b === "A" || b === "B") this.panel = null;
         return;
+      case "sources": {
+        const n = this.info?.sources.length ?? 0;
+        if (b === "UP") p.sel = Math.max(0, p.sel - 1);
+        else if (b === "DOWN") p.sel = Math.min(n - 1, p.sel + 1);
+        else if (b === "B") this.panel = null;
+        else if (b === "A" || b === "LEFT" || b === "RIGHT") this.toggleSource(p.sel);
+        return;
+      }
       case "options": {
         const rows = this.optionRows(p.home);
         if (b === "UP") p.sel = Math.max(0, p.sel - 1);
@@ -1005,6 +1025,33 @@ export class App {
     }
   }
 
+  /** the picture sources row: how many are on */
+  private sourcesValue(): string {
+    const s = this.settings;
+    const all = this.info?.sources ?? [];
+    if (!s) return "";
+    const on = all.filter(([k]) => s.sources.includes(k));
+    if (!on.length) return "None";
+    if (on.length === all.length) return "All";
+    return on.length === 1 ? on[0][1] : `${on.length} of ${all.length}`;
+  }
+
+  /** a picture source on or off (the sources panel) */
+  private async toggleSource(i: number) {
+    const s = this.settings;
+    const id = this.info?.sources[i]?.[0];
+    if (!s || !id) return;
+    const sources = s.sources.includes(id) ? s.sources.filter((k) => k !== id) : [...s.sources, id];
+    s.sources = sources;
+    this.dirty = true;
+    try {
+      this.settings = await api.setSettings({ sources });
+    } catch (e) {
+      this.say(errText(e));
+    }
+    this.dirty = true;
+  }
+
   private settingRows(): { label: string; value: string; cycle: boolean }[] {
     const s = this.settings;
     const info = this.info;
@@ -1012,6 +1059,7 @@ export class App {
     const pick = (list: [string, string][], v: string) => list.find(([k]) => k === v)?.[1] ?? v;
     return [
       { label: "ScreenScraper account", value: s.signedIn ? s.ssUser : "Sign in", cycle: false },
+      { label: "Picture sources", value: this.sourcesValue(), cycle: false },
       { label: "Preferred region", value: pick(info.regions, s.region), cycle: true },
       { label: "Language of the details", value: pick(info.languages, s.language), cycle: true },
       { label: "Stickers", value: pick(STICKERS, s.sticker), cycle: true },
@@ -1034,31 +1082,36 @@ export class App {
       this.dirty = true;
       return;
     }
+    if (this.setSel === 1) {
+      this.panel = { kind: "sources", sel: 0 };
+      this.dirty = true;
+      return;
+    }
     const step = <T>(list: T[], v: T): T => list[(list.indexOf(v) + d + list.length) % list.length];
     let patch: Partial<Settings> = {};
     switch (this.setSel) {
-      case 1:
+      case 2:
         patch = { region: step(info.regions.map((r) => r[0]), s.region) };
         break;
-      case 2:
+      case 3:
         patch = { language: step(info.languages.map((r) => r[0]), s.language) };
         break;
-      case 3:
+      case 4:
         patch = { sticker: step(STICKERS.map((r) => r[0]), s.sticker) };
         break;
-      case 4:
+      case 5:
         patch = { replaceNames: !s.replaceNames };
         break;
-      case 5:
+      case 6:
         patch = { metadata: !s.metadata };
         break;
-      case 6:
+      case 7:
         patch = { hashLimitMb: step(HASH_LIMITS, HASH_LIMITS.includes(s.hashLimitMb) ? s.hashLimitMb : 128) };
         break;
-      case 7:
+      case 8:
         patch = { threads: step([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.min(8, s.threads)) };
         break;
-      case 8:
+      case 9:
         return this.setUiScale(step(UI_SCALES, UI_SCALES.includes(s.uiScale) ? s.uiScale : 100));
     }
     Object.assign(s, patch);
@@ -1072,11 +1125,13 @@ export class App {
   }
 
   private pressSettings(b: Btn) {
-    const n = this.settingRows().length;
+    const rows = this.settingRows();
+    const n = rows.length;
+    const cycle = rows[this.setSel]?.cycle ?? false;
     if (b === "UP") this.setSel = Math.max(0, this.setSel - 1);
     else if (b === "DOWN") this.setSel = Math.min(n - 1, this.setSel + 1);
-    else if (b === "LEFT" && this.setSel > 0) this.changeSetting(-1);
-    else if (b === "RIGHT" && this.setSel > 0) this.changeSetting(1);
+    else if (b === "LEFT" && cycle) this.changeSetting(-1);
+    else if (b === "RIGHT" && cycle) this.changeSetting(1);
     else if (b === "A") this.changeSetting(1);
   }
 
@@ -1391,7 +1446,7 @@ export class App {
     const rows = this.settingRows();
     this.setSel = Math.min(this.setSel, Math.max(0, rows.length - 1));
     rows.forEach((r, i) => {
-      const y = 96 + i * 34;
+      const y = 92 + i * 32;
       const on = i === this.setSel;
       if (on) h += U.rr(40, y, 560, 30, 8, U.C.trig);
       h += `<div class="hit" data-act="row:${i}" style="left:40px;top:${y}px;width:560px;height:30px"></div>`;
@@ -1407,13 +1462,15 @@ export class App {
         h += `<div class="t s16 ${on ? "acc" : ""}" style="right:${640 - 594}px;top:${y + 7}px" data-act="row:${i}">${U.esc(r.value)}</div>`;
       }
     });
-    let y = 96 + rows.length * 34 + 8;
+    const y = 92 + rows.length * 32 + 8;
     const s = this.settings;
-    if (this.info && !this.info.hasDevKey) {
-      h += U.textFit(40, y, 15, "accent", 560, "This build has no ScreenScraper developer key: it cannot scrape.");
-      y += 22;
-    }
-    if (s?.signedIn && this.account) {
+    if (s && !s.sources.length) {
+      h += U.textFit(40, y, 15, "accent", 560, "Every picture source is off: turn one on to scrape.");
+    } else if (this.info && !this.info.hasDevKey) {
+      h += U.textFit(40, y, 15, "accent", 560, "This build has no ScreenScraper developer key: only the free sources are used.");
+    } else if (s && !s.sources.includes("ss")) {
+      h += U.textFit(40, y, 15, "black", 560, "ScreenScraper is off: no names or details, only box art from the free sources.");
+    } else if (s?.signedIn && this.account) {
       const a = this.account;
       const quota = a.maxRequestsPerDay ? `${num(a.requestsToday)} of ${num(a.maxRequestsPerDay)} requests today` : `${num(a.requestsToday)} requests today`;
       h += U.textFit(40, y, 15, "black", 560, `Signed in as ${s.ssUser}: ${quota}, ${a.maxThreads} thread${a.maxThreads === 1 ? "" : "s"}.`);
@@ -1422,9 +1479,10 @@ export class App {
     } else if (this.info?.hasDevKey) {
       h += U.textFit(40, y, 15, "black", 560, "Not signed in: ScreenScraper allows fewer requests without a free account.");
     }
-    if (this.info) h += U.text(10, 457, 12, "mgrey", `X7 Game Scraper ${this.info.version}  ·  Data from ScreenScraper.fr`);
+    if (this.info) h += U.textFit(10, 457, 12, "mgrey", 500, `X7 Game Scraper ${this.info.version}  ·  Data: ScreenScraper.fr, libretro, LaunchBox, TheGamesDB`);
     const row = rows[this.setSel];
-    return { body: h, hints: [["A", row && !row.cycle ? (s?.signedIn ? "ACCOUNT" : "SIGN IN") : "CHANGE"]] };
+    const a = !row || row.cycle ? "CHANGE" : this.setSel === 1 ? "OPEN" : s?.signedIn ? "ACCOUNT" : "SIGN IN";
+    return { body: h, hints: [["A", a]] };
   }
 
   /** a text field like the search page's: C_TRIG with a white inside */
@@ -1486,6 +1544,29 @@ export class App {
         h += U.textFit(110, T + 92, 15, "black", 420, "The game and its gamelist.xml entry stay.");
         h += this.rows(100, T + 124, 440, 34, ["Cancel", "Remove"], p.sel);
         return { body: h, hints: [["B", "CANCEL"], ["A", "SELECT"]] };
+      }
+      case "sources": {
+        const s = this.settings;
+        const list = this.info?.sources ?? [];
+        const noKey = !this.info?.hasDevKey;
+        const info = [
+          "Tried in this order: the sticker comes from the first",
+          "source that has the game. Names and details come from",
+          "ScreenScraper only. LaunchBox and TheGamesDB download",
+          "their databases (about 110 and 40 MB) once a month.",
+        ];
+        p.sel = Math.min(p.sel, list.length - 1);
+        const hgt = 70 + 22 * info.length + 34 * list.length;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.text(110, T + 16, 20, "black", "Picture sources");
+        info.forEach((l, i) => (h += U.textFit(110, T + 48 + i * 22, 15, "black", 420, l)));
+        h += this.rows(100, T + 48 + info.length * 22 + 10, 440, 34, list.map(([, n]) => n), p.sel, (i) => {
+          const id = list[i][0];
+          const on = !!s?.sources.includes(id);
+          return id === "ss" && noKey && on ? "On (no developer key)" : on ? "On" : "Off";
+        });
+        return { body: h, hints: [["B", "CLOSE"], ["A", "ON / OFF"]] };
       }
       case "message": {
         const lines: [string, boolean][] = [];
@@ -1578,7 +1659,12 @@ export class App {
     // the scrape's progress, where the console shows its toasts
     if (this.job) {
       const j = this.job;
-      const label = j.total ? `Scraping ${num(j.done)}/${num(j.total)}${j.name ? `  ·  ${j.name}` : ""}` : "Getting ready to scrape…";
+      const label =
+        j.status && !j.done
+          ? j.status
+          : j.total
+            ? `Scraping ${num(j.done)}/${num(j.total)}${j.name ? `  ·  ${j.name}` : ""}`
+            : "Getting ready to scrape…";
       h += U.rr(100, 419, 440, 30, 10, U.C.grey);
       h += U.textCenter(320, 424, 15, "black", label, 410);
       if (j.total) h += `<div class="bar" style="left:110px;top:444px;width:${Math.round((420 * j.done) / j.total)}px"></div>`;

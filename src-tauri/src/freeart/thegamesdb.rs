@@ -1058,6 +1058,7 @@ fn dir_nonempty(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
+#[allow(dead_code)] // for a later single-game note
 pub fn has_index(cache: &Path) -> bool {
     dir_nonempty(&cache.join("thegamesdb").join("index"))
 }

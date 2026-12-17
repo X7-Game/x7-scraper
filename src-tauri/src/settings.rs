@@ -34,7 +34,19 @@ pub struct Settings {
     /// the interface size in percent of the frontend's 640x480; 0: fit
     /// the window
     pub ui_scale: u32,
+    /// the picture sources turned on (crate::freeart::SOURCES ids)
+    pub sources: Vec<String>,
     pub last_card: Option<String>,
+}
+
+/// every picture source, in the order they are tried
+fn all_sources() -> Vec<String> {
+    crate::freeart::SOURCES.iter().map(|(k, _)| k.to_string()).collect()
+}
+
+/// the known source ids of , each once, in the order they are tried
+fn clean_sources(v: &[String]) -> Vec<String> {
+    all_sources().into_iter().filter(|k| v.contains(k)).collect()
 }
 
 /// the interface sizes on offer (0: fit the window)
@@ -53,6 +65,7 @@ impl Default for Settings {
             hash_limit_mb: 128,
             threads: 0,
             ui_scale: 100,
+            sources: all_sources(),
             last_card: None,
         }
     }
@@ -72,6 +85,7 @@ pub struct SettingsView {
     pub hash_limit_mb: u64,
     pub threads: u32,
     pub ui_scale: u32,
+    pub sources: Vec<String>,
     pub last_card: Option<String>,
 }
 
@@ -87,6 +101,7 @@ pub struct SettingsPatch {
     pub hash_limit_mb: Option<u64>,
     pub threads: Option<u32>,
     pub ui_scale: Option<u32>,
+    pub sources: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -102,6 +117,7 @@ impl Settings {
             hash_limit_mb: self.hash_limit_mb,
             threads: self.threads,
             ui_scale: self.ui_scale,
+            sources: self.sources.clone(),
             last_card: self.last_card.clone(),
         }
     }
@@ -135,13 +151,18 @@ impl Settings {
                 self.ui_scale = v;
             }
         }
+        if let Some(v) = p.sources {
+            self.sources = clean_sources(&v);
+        }
     }
 
     pub fn load(path: &Path) -> Settings {
-        fs::read(path)
+        let mut s: Settings = fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.sources = clean_sources(&s.sources);
+        s
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

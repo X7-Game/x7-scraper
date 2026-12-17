@@ -27,6 +27,8 @@ use settings::{Settings, SettingsPatch, SettingsView};
 struct AppState {
     settings: Mutex<Settings>,
     settings_path: PathBuf,
+    /// the free sources' downloads and indexes
+    cache_dir: PathBuf,
     job: Mutex<Option<Arc<AtomicBool>>>,
 }
 
@@ -50,7 +52,7 @@ impl AppState {
 }
 
 fn no_dev_key() -> String {
-    "This build of X7 Game Scraper has no ScreenScraper developer key, so it cannot scrape. Use a release build from GitHub.".into()
+    "This build of X7 Game Scraper has no ScreenScraper developer key, so it cannot use ScreenScraper. Turn on a free picture source in Settings, or use a release build from GitHub.".into()
 }
 
 #[derive(Serialize)]
@@ -60,6 +62,8 @@ struct AppInfo {
     has_dev_key: bool,
     regions: Vec<(String, String)>,
     languages: Vec<(String, String)>,
+    /// the picture sources: (id, name), in the order they are tried
+    sources: Vec<(String, String)>,
     systems: Vec<SystemInfo>,
 }
 
@@ -79,6 +83,7 @@ fn app_info(app: tauri::AppHandle) -> AppInfo {
         has_dev_key: ss::DevKey::from_build().is_some(),
         regions: regions::REGIONS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         languages: regions::LANGUAGES.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        sources: freeart::SOURCES.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         systems: systems::SYSTEMS
             .iter()
             .map(|s| SystemInfo {
@@ -226,13 +231,25 @@ fn start_scrape(
         return Err("A scrape is running already".into());
     }
     let root = card::root_of(Path::new(&path)).ok_or("The card is not there any more")?;
-    let client = state.client(None)?;
+    let settings = state.settings();
+    // ScreenScraper when it is on and this build has its developer key;
+    // the free sources work without one
+    let use_ss = settings.sources.iter().any(|s| s == "ss");
+    let free_on = settings.sources.iter().any(|s| s != "ss");
+    let client = if use_ss && ss::DevKey::from_build().is_some() { Some(state.client(None)?) } else { None };
+    if client.is_none() && !free_on {
+        return Err(if use_ss {
+            no_dev_key()
+        } else {
+            "Every picture source is off. Turn one on in Settings > Picture sources.".into()
+        });
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     *job = Some(cancel.clone());
-    let settings = state.settings();
+    let cache = state.cache_dir.clone();
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
-        scrape::run(app2.clone(), root, settings, client, request, cancel.clone()).await;
+        scrape::run(app2.clone(), root, cache, settings, client, request, cancel.clone()).await;
         // the job is over: a new one may start
         cancel.store(true, Ordering::SeqCst);
     });
@@ -292,9 +309,11 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             let settings_path = dir.join("settings.json");
             let settings = Settings::load(&settings_path);
+            let cache_dir = app.path().app_cache_dir().unwrap_or_else(|_| dir.join("cache"));
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 settings_path,
+                cache_dir,
                 job: Mutex::new(None),
             });
             Ok(())

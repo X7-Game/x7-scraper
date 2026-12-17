@@ -1,7 +1,10 @@
 # X7 Game Scraper
 
 Cartridge and disc stickers for [X7 Game](https://github.com/MarsInsanity/X7Game)
-SD cards, from [ScreenScraper.fr](https://www.screenscraper.fr).
+SD cards, from [ScreenScraper.fr](https://www.screenscraper.fr), with box art from
+libretro's thumbnails, the LaunchBox Games Database and TheGamesDB where
+ScreenScraper has none (the picture sources of
+[MainUI](https://github.com/MarsInsanity/MainUI)).
 
 The X7 Game frontend shows each game as a 3D cartridge (or disc, card or
 board) with the game's label on it. X7 Game Scraper makes those labels. Put
@@ -51,7 +54,7 @@ The builds are not signed, so your system warns you the first time:
 
 A free [ScreenScraper account](https://www.screenscraper.fr/membreinscription.php)
 gives you more requests a day and more threads. Sign in on the **Settings**
-page.
+page. The other picture sources need no account.
 
 ### Controls
 
@@ -82,9 +85,10 @@ Press **X**, right-click, or click the game in the centre to open its options:
 
 | Setting | |
 |---|---|
-| Preferred region | Which region's label and name to use when ScreenScraper has several. The region in the file name, like `(Europe)`, comes first. |
+| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources, which have box fronts and arcade title screens only: **libretro thumbnails**, the **LaunchBox** Games Database and **TheGamesDB**. Each can be turned off. A free source is asked when ScreenScraper has no picture for the game, does not know it, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
+| Preferred region | Which region's label and name to use when ScreenScraper has several, and which region's box the free sources pick. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Neo Geo cartridges (`neogeo`) get their title screen when ScreenScraper has neither. The arcade board (`fbneo`, `arcade`) always gets the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers. A vertical game's title screen is shown whole, between black bars. |
+| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Neo Geo cartridges (`neogeo`) get their title screen when ScreenScraper has neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. The free sources have no labels: with *Label only* they are asked for the arcade title screens only. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -116,14 +120,52 @@ For each game it asks ScreenScraper:
 2. **By name**, when the checksum is not known, or the file is too big to read
    quickly. Check stickers found by name: the game page marks them *found by
    name*.
-3. For **arcade** games (`neogeo`, `fbneo`, `arcade`), by the zip's own
-   checksum and name, since the name is the game's short name. `fbneo` holds
-   FinalBurn sets and `arcade` holds MAME sets.
+3. For **arcade** games (`neogeo`, `mame`, `fbneo`), by the zip's own
+   checksum and name, since the name is the game's short name. `mame` is the
+   console's *Arcade* system and `fbneo` its *FB Alpha* one.
+
+The free sources match strictly, as MainUI does. libretro's DATs (No-Intro,
+Redump, FBNeo, MAME) name the dump exactly by its CRC, its serial (Game Boy
+Advance, PlayStation, Mega-CD) or its file name, and that name finds the
+thumbnail. Only when nothing identifies the dump is it matched by title, which
+must be the same once case, punctuation, accents and articles are ignored:
+*Super Mario Bros.* is never taken for *Super Mario Bros. 3*, and a beta, demo
+or hack box only for a beta, demo or hack. LaunchBox and TheGamesDB are matched
+by title the same way (TheGamesDB by a disc's serial first), and a title that
+two different games share is left alone.
+
+### Systems
+
+The systems of X7 Game's `systems.txt`, in the console's order:
+
+| Folder | System | | Folder | System |
+|---|---|---|---|---|
+| `nes` | Nintendo NES / Famicom | | `atari2600` | Atari 2600 |
+| `fds` | Famicom Disk System | | `atari5200` | Atari 5200 |
+| `snes` | Super Nintendo / Super Famicom | | `atari7800` | Atari 7800 |
+| `gb` | Game Boy | | `lynx` | Atari Lynx |
+| `gbc` | Game Boy Color | | `colecovision` | ColecoVision |
+| `gba` | Game Boy Advance | | `intellivision` | Intellivision |
+| `pokemini` | Pokémon mini | | `vectrex` | Vectrex |
+| `virtualboy` | Virtual Boy | | `o2em` | Odyssey² / Videopac |
+| `mastersystem` | Sega Master System | | `msx1` | MSX |
+| `megadrive` | Sega Mega Drive / Genesis | | `msx2` | MSX2 |
+| `gamegear` | Sega Game Gear | | `zxspectrum` | ZX Spectrum |
+| `sg1000` | Sega SG-1000 | | `amstradcpc` | Amstrad CPC |
+| `segacd` | Sega CD / Mega CD | | `psx` | PlayStation |
+| `sega32x` | Sega 32X | | `neogeo` | Neo Geo |
+| `pico` | Sega Pico | | `mame` | Arcade |
+| `pcengine` | PC Engine / TurboGrafx-16 | | `fbneo` | FB Alpha (CPS-1, CPS-2, Neo Geo) |
+| `pcenginecd` | PC Engine CD / TurboGrafx-CD | | `ngp`, `ngpc` | Neo Geo Pocket, Pocket Color |
+| `wswan`, `wswanc` | WonderSwan, WonderSwan Color | | | |
+
+The console's *Ports* (`roms/ports`) bring their own box art, which the console
+shows as it is, so the app leaves them alone.
 
 ### Things to know
 
-- Files ending in `.md` are games only in `roms/megadrive`, where they are
-  Mega Drive ROMs. Anywhere else they are read-me files, and neither the
+- Files ending in `.md` are games only in `roms/megadrive` and `roms/pico`,
+  where they are Mega Drive and Pico ROMs. Anywhere else they are read-me files, and neither the
   console nor the app lists them. Older X7 Game builds hide every `.md`
   file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
@@ -141,7 +183,13 @@ The app keeps its settings in `settings.json`:
 | macOS | `~/Library/Application Support/game.x7.scraper/` |
 | Linux | `~/.config/game.x7.scraper/` |
 
-That file holds your ScreenScraper user name and password in plain text. On
+The free sources' lists and indexes are kept in the app's cache folder
+(Windows: `%LOCALAPPDATA%\game.x7.scraper\`, macOS:
+`~/Library/Caches/game.x7.scraper/`, Linux: `~/.cache/game.x7.scraper/`).
+libretro's lists are refreshed once a week, its DATs and the LaunchBox and
+TheGamesDB indexes once a month. You can delete the folder whenever you like.
+
+The settings file holds your ScreenScraper user name and password in plain text. On
 macOS and Linux, only your own account can read it. *Sign out* removes them.
 The password is sent only to ScreenScraper.
 
@@ -168,7 +216,7 @@ src-tauri/Cargo.toml` runs the back end's tests.
 
 ScreenScraper's API needs a developer login as well as the user's. It is not
 in this repository: the build reads it from the environment and masks it in
-the program. A build without it runs but cannot scrape.
+the program. A build without it runs, and scrapes from the free sources only.
 
 | Variable | |
 |---|---|
@@ -202,6 +250,7 @@ with a developer certificate), which Apple silicon Macs need to open it.
 |---|---|
 | `src/` | The window (TypeScript, WebGL2): the pages, and a port of the frontend's 3D renderer |
 | `src-tauri/src/` | The back end (Rust): finding cards and games, checksums, ScreenScraper, stickers, `gamelist.xml` |
+| `src-tauri/src/freeart/` | The free picture sources: libretro (with its DATs and the dumps' serials), LaunchBox, TheGamesDB, and the strict title match |
 | `models/` | The frontend's 3D consoles and media |
 
 ## Credits and licences
@@ -213,15 +262,19 @@ version 3 or later. See [LICENSE](LICENSE).
   [X7 Game](https://github.com/MarsInsanity/X7Game) (`assets/models`),
   GPL-3.0. They carry no logos or trademarks.
 - **Game data and pictures:** [ScreenScraper.fr](https://www.screenscraper.fr)
-  and its contributors. The app only fetches them; they stay under
-  ScreenScraper's terms.
+  and its contributors; [libretro-thumbnails](https://github.com/libretro-thumbnails)
+  and [libretro-database](https://github.com/libretro/libretro-database); the
+  [LaunchBox Games Database](https://gamesdb.launchbox-app.com); and
+  [TheGamesDB](https://thegamesdb.net). The app only fetches them; they stay
+  under their own terms. The matching of the free sources follows
+  [MainUI](https://github.com/MarsInsanity/MainUI).
 - **Roboto**, the frontend's font: SIL Open Font License 1.1, via
   [Fontsource](https://fontsource.org).
 - **[Tauri](https://tauri.app)** and its dialog and opener plugins:
   MIT or Apache-2.0.
 - **Rust crates:** reqwest, serde, serde_json, image, crc32fast, md-5, sha1,
-  base64 (MIT or Apache-2.0); rustls (Apache-2.0, ISC or MIT); ring
+  base64, regex, unicode-normalization (MIT or Apache-2.0); rustls (Apache-2.0, ISC or MIT); ring
   (Apache-2.0 and ISC); tokio, zip, sysinfo (MIT).
 
-X7 Game Scraper is not affiliated with ScreenScraper or with any console
-maker. Names of consoles are used only to say which games a folder holds.
+X7 Game Scraper is not affiliated with ScreenScraper, libretro, LaunchBox,
+TheGamesDB or any console maker. Names of consoles are used only to say which games a folder holds.

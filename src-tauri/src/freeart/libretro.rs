@@ -292,6 +292,8 @@ pub fn thumb_urls(set: &str, kind: Kind, name: &str) -> Vec<String> {
 /// An image the finder downloaded, and the name it matched.
 pub struct Found {
     pub bytes: Vec<u8>,
+    /// the thumbnail's name (for the tests and the log)
+    #[allow(dead_code)]
     pub name: String,
 }
 
