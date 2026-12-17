@@ -64,9 +64,25 @@ fn crop_loss(w: u32, h: u32, aspect: f64) -> f64 {
     1.0 - (a / aspect).min(aspect / a)
 }
 
+/// The picture, upright: a JPEG may store it the way the camera was held
+/// and say so in its EXIF orientation tag (mklabel.py's exif_transpose).
+fn decode_upright(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder;
+    let dec = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("picture: {e}"))?
+        .into_decoder()
+        .map_err(|e| format!("picture: {e}"))?;
+    let mut dec = dec;
+    let orientation = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("picture: {e}"))?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
 /// The picture (PNG, JPEG, ...) as a label for the aspect: (w, h, pixels).
 pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16>), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("picture: {e}"))?;
+    let img = decode_upright(bytes)?;
     let rgba = trim_transparent(&img.to_rgba8());
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {

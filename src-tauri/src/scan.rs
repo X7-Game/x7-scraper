@@ -70,10 +70,11 @@ fn save_like(name: &str) -> bool {
         && x[5..].bytes().all(|b| b.is_ascii_digit())
 }
 
-/// md_roms(): the system folder whose .md files are roms (picodrive runs
-/// them); everywhere else .md is Markdown, a read-me and never a game
+/// md_roms(): the system folders whose .md files are roms (picodrive runs
+/// them; Sega Pico games are .md too); everywhere else .md is Markdown, a
+/// read-me and never a game
 fn md_roms(sys_dir: &Path) -> bool {
-    sys_dir.file_name().is_some_and(|n| n == "megadrive")
+    sys_dir.file_name().is_some_and(|n| n == "megadrive" || n == "pico")
 }
 
 /// hidden(); md: the folder is the Mega Drive one (md_roms())
@@ -365,13 +366,14 @@ mod tests {
     fn md_roms_only_in_megadrive() {
         let roms = std::env::temp_dir().join(format!("x7md-{}", std::process::id()));
         let _ = fs::remove_dir_all(&roms);
-        for sys in ["megadrive", "snes"] {
+        for sys in ["megadrive", "pico", "snes"] {
             fs::create_dir_all(roms.join(sys).join("Pack (USA)")).unwrap();
             fs::write(roms.join(sys).join("Sonic (USA, Europe).md"), "x").unwrap();
             fs::write(roms.join(sys).join("Pack (USA)/Pack (USA).md"), "x").unwrap();
         }
         let keys = |sys: &str| scan(&roms.join(sys)).into_iter().map(|g| g.key).collect::<Vec<_>>();
         assert_eq!(keys("megadrive"), ["Pack (USA)", "Sonic (USA, Europe).md"]);
+        assert_eq!(keys("pico"), ["Pack (USA)", "Sonic (USA, Europe).md"]);
         assert!(keys("snes").is_empty());
         assert_eq!(count(&roms.join("megadrive")).0, 2);
         assert_eq!(count(&roms.join("snes")).0, 0);

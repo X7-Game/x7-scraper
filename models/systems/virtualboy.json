@@ -1,0 +1,15 @@
+{
+  "console": "../consoles/virtualboy.obj",
+  "media": "../media/virtualboy.obj",
+  "view": [30, 18],
+  "parts": {},
+  "path": [
+    {"pos": [0, 17.5, 13.0], "rot": [-125, 180, 0]},
+    {"pos": [0, 19.63, 7.0], "rot": [-90, 180, 0]},
+    {"pos": [0, 19.63, -1.44], "rot": [-90, 180, 0]}
+  ],
+  "steps": [
+    {"time": 0.6, "media": [0, 1]},
+    {"time": 0.8, "media": [1, 2]}
+  ]
+}

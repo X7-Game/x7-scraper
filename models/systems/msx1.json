@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/msx1.obj",
+  "media": "../media/msx1.obj",
+  "view": [15, 28],
+  "parts": {
+    "lid": {"hinge": {"pivot": [0, 6.0, -10.5], "axis": [1, 0, 0], "angle": -100}}
+  },
+  "path": [
+    {"pos": [-8.2, 13.5, -5.9], "rot": [0, 0, 0]},
+    {"pos": [-8.2, 3.1, -5.9], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.35, "open": ["lid"]},
+    {"time": 0.8, "media": [0, 1]}
+  ]
+}

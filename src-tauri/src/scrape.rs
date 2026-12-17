@@ -114,11 +114,11 @@ const TITLE: &str = "sstitle";
 
 /// the picture kinds to try, in order, for the sticker setting
 fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
-    // the arcade board (fbneo, arcade): always the title screen. For an
+    // the arcade boards (mame, fbneo): always the title screen. For an
     // arcade game, ScreenScraper's "label" and "box" are photos of the
     // cabinet or flyers. The neogeo folder's cartridges keep the AES
     // label and box, then the title screen.
-    if sys.model == "arcade" {
+    if sys.board {
         return vec![TITLE];
     }
     let mut v = match setting {
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(sticker_kinds("label-box", fbneo), ["sstitle"]);
         assert_eq!(sticker_kinds("box-label", fbneo), ["sstitle"]);
         assert_eq!(sticker_kinds("label", fbneo), ["sstitle"]);
-        let mame = systems::by_folder("arcade").unwrap();
+        let mame = systems::by_folder("mame").unwrap();
         assert_eq!(sticker_kinds("label-box", mame), ["sstitle"]);
         let neogeo = systems::by_folder("neogeo").unwrap();
         assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);

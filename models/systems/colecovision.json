@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/colecovision.obj",
+  "media": "../media/colecovision.obj",
+  "view": [24, 30],
+  "parts": {
+    "flap": {"hinge": {"pivot": [8.15, 5.4, 1.62], "axis": [1, 0, 0], "angle": 90}}
+  },
+  "path": [
+    {"pos": [8.15, 11.0, 2.82], "rot": [0, 0, 0]},
+    {"pos": [8.15, 0.3, 2.82], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.25, "open": ["flap"]},
+    {"time": 0.8, "media": [0, 1]}
+  ]
+}

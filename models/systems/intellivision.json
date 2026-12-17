@@ -1,0 +1,13 @@
+{
+  "console": "../consoles/intellivision.obj",
+  "media": "../media/intellivision.obj",
+  "view": [42, 26],
+  "parts": {},
+  "path": [
+    {"pos": [30.0, 1.25, 4.6], "rot": [0, 90, 0]},
+    {"pos": [18.5, 1.25, 4.6], "rot": [0, 90, 0]}
+  ],
+  "steps": [
+    {"time": 0.8, "media": [0, 1]}
+  ]
+}

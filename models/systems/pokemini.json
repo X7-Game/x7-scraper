@@ -1,0 +1,13 @@
+{
+  "console": "../consoles/pokemini.obj",
+  "media": "../media/pokemini.obj",
+  "view": [-150, 28],
+  "parts": {},
+  "path": [
+    {"pos": [0, 11.6, -0.65], "rot": [0, 180, 0]},
+    {"pos": [0, 4.2, -0.65], "rot": [0, 180, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]}
+  ]
+}
