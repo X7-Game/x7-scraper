@@ -1,2 +1,790 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! (to be written: see the task's API contract)
+//! The free libretro-thumbnails source (MainUI's LibretroDb.kt and the
+//! LIBRETRO branch of FreeArt.kt): a dump is identified exactly through a
+//! libretro-database DAT (CRC, serial or dump name -> canonical name), and
+//! only when that fails is it matched by title with [boxart_match]'s strict
+//! rules. DATs and thumbnail lists are cached in the app's cache folder.
+//!
+//! All systems are X7 Game's folder names ("nes", "fbneo", "mame", ...),
+//! never MainUI's ids.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use tokio::sync::OnceCell;
+
+use super::net::{dec, enc, Net};
+use super::{boxart_match, Kind};
+
+use crate::freeart::romident;
+
+/// A DAT in libretro-database/metadat/<dir>/<dat>.dat and the thumbnail set
+/// its canonical names are filed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Source {
+    pub dir: &'static str,
+    pub dat: &'static str,
+    pub thumbs: &'static str,
+}
+
+/// FinalBurn Neo's sets and libretro's "FBNeo - Arcade Games" thumbnails.
+pub const FBNEO: Source = Source { dir: "fbneo-split", dat: "FBNeo - Arcade Games", thumbs: "FBNeo - Arcade Games" };
+/// MAME's sets of every version and libretro's "MAME" thumbnails.
+pub const MAME: Source = Source { dir: "mame", dat: "MAME", thumbs: "MAME" };
+
+fn src(dir: &'static str, dat: &'static str) -> Source {
+    Source { dir, dat, thumbs: dat }
+}
+
+/// The one DAT + thumbnail set of an X7 folder, mirroring MainUI's SYSTEMS.
+fn system_source(folder: &str) -> Option<Source> {
+    Some(match folder {
+        "nes" => src("no-intro", "Nintendo - Nintendo Entertainment System"),
+        "fds" => src("no-intro", "Nintendo - Family Computer Disk System"),
+        "snes" => src("no-intro", "Nintendo - Super Nintendo Entertainment System"),
+        "gb" => src("no-intro", "Nintendo - Game Boy"),
+        "gbc" => src("no-intro", "Nintendo - Game Boy Color"),
+        "gba" => src("no-intro", "Nintendo - Game Boy Advance"),
+        "pokemini" => src("no-intro", "Nintendo - Pokemon Mini"),
+        "virtualboy" => src("no-intro", "Nintendo - Virtual Boy"),
+        "mastersystem" => src("no-intro", "Sega - Master System - Mark III"),
+        "megadrive" => src("no-intro", "Sega - Mega Drive - Genesis"),
+        "gamegear" => src("no-intro", "Sega - Game Gear"),
+        "sg1000" => src("no-intro", "Sega - SG-1000"),
+        "sega32x" => src("no-intro", "Sega - 32X"),
+        "pico" => src("no-intro", "Sega - PICO"),
+        "segacd" => src("redump", "Sega - Mega-CD - Sega CD"),
+        "pcengine" => src("no-intro", "NEC - PC Engine - TurboGrafx 16"),
+        "pcenginecd" => src("redump", "NEC - PC Engine CD - TurboGrafx-CD"),
+        "ngp" => src("no-intro", "SNK - Neo Geo Pocket"),
+        "ngpc" => src("no-intro", "SNK - Neo Geo Pocket Color"),
+        "wswan" => src("no-intro", "Bandai - WonderSwan"),
+        "wswanc" => src("no-intro", "Bandai - WonderSwan Color"),
+        "atari2600" => src("no-intro", "Atari - 2600"),
+        "atari5200" => src("no-intro", "Atari - 5200"),
+        "atari7800" => src("no-intro", "Atari - 7800"),
+        "lynx" => src("no-intro", "Atari - Lynx"),
+        "colecovision" => src("no-intro", "Coleco - ColecoVision"),
+        "intellivision" => src("no-intro", "Mattel - Intellivision"),
+        "vectrex" => src("no-intro", "GCE - Vectrex"),
+        "o2em" => src("no-intro", "Magnavox - Odyssey2"),
+        "msx1" => src("no-intro", "Microsoft - MSX"),
+        "msx2" => src("no-intro", "Microsoft - MSX2"),
+        "zxspectrum" => Source { dir: "no-intro", dat: "Sinclair - ZX Spectrum +3", thumbs: "Sinclair - ZX Spectrum" },
+        // Verified upstream: metadat/tosec/Amstrad - CPC.dat and the
+        // libretro-thumbnails/Amstrad_-_CPC repo both exist (the thumbnail
+        // server itself has no copy, so index() uses the GitHub tree API).
+        "amstradcpc" => src("tosec", "Amstrad - CPC"),
+        "psx" => src("redump", "Sony - PlayStation"),
+        "neogeo" => FBNEO,
+        "fbneo" => FBNEO,
+        "mame" => MAME,
+        _ => return None,
+    })
+}
+
+/// More sources tried after SYSTEMS' one (MainUI's MORE): arcade zips may
+/// be FBNeo or MAME sets whatever their folder.
+fn more(folder: &str) -> Vec<Source> {
+    match folder {
+        "neogeo" | "fbneo" => vec![MAME],
+        "mame" => vec![FBNEO],
+        _ => Vec::new(),
+    }
+}
+
+/// Every DAT + thumbnail set for a folder, in the order they are tried.
+pub fn sources(folder: &str) -> Vec<Source> {
+    let mut out = Vec::new();
+    if let Some(s) = system_source(folder) {
+        out.push(s);
+    }
+    out.extend(more(folder));
+    let mut seen = HashSet::new();
+    out.retain(|s| seen.insert(*s));
+    out
+}
+
+/// DATs whose entries are named by the arcade zip ("sf2.zip"), so a
+/// zip's stem is looked up as a game name too.
+pub const ARCADE_DIRS: &[&str] = &["fbneo-split", "mame"];
+
+// ---- DAT -------------------------------------------------------------------------------
+
+/// Canonical names by CRC, by serial and by dump file name.
+pub struct Dat {
+    by_crc: HashMap<String, Vec<String>>,
+    by_serial: HashMap<String, Vec<String>>,
+    by_file: HashMap<String, Vec<String>>,
+    #[allow(dead_code)]
+    names: HashSet<String>,
+}
+
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*name\s+"(.*)"\s*$"#).unwrap());
+static NAME_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"name\s+"([^"]*)""#).unwrap());
+static ROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bname\s+(?:"([^"]*)"|(\S+))"#).unwrap());
+static CRC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcrc\s+([0-9A-Fa-f]{8})\b").unwrap());
+static SERIAL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bserial\s+"([^"]*)""#).unwrap());
+static SONY_ID_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Z]{4})-?(\d{5})").unwrap());
+static NINTENDO_DISC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:DOL|RVL)-([A-Z0-9]{4})").unwrap());
+
+fn push_unique(out: &mut Vec<String>, items: Vec<String>) {
+    for n in items {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+}
+
+/// Keys a serial is indexed and looked up by: uppercase letters and digits
+/// only ("SLUS-00594" -> "SLUS00594"), plus a Sony id without its suffix
+/// ("SLPM-65002-0" -> "SLPM65002") and a GameCube / Wii disc id.
+pub fn serial_keys(serial: &str) -> Vec<String> {
+    let s = serial.trim().to_uppercase();
+    let plain: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let mut out = Vec::new();
+    if plain.len() >= 4 {
+        out.push(plain);
+    }
+    if let Some(c) = SONY_ID_KEY.captures(&s) {
+        out.push(format!("{}{}", &c[1], &c[2]));
+    }
+    if let Some(c) = NINTENDO_DISC.captures(&s) {
+        out.push(c[1].to_string());
+    }
+    let mut seen = HashSet::new();
+    out.retain(|k| seen.insert(k.clone()));
+    out
+}
+
+impl Dat {
+    /// Parses a clrmamepro DAT ("game ( name "..." rom ( name ... crc ... ) )").
+    pub fn parse(text: &str) -> Dat {
+        let mut by_crc: HashMap<String, Vec<String>> = HashMap::new();
+        let mut by_serial: HashMap<String, Vec<String>> = HashMap::new();
+        let mut by_file: HashMap<String, Vec<String>> = HashMap::new();
+        let mut names = HashSet::new();
+        let mut game: Option<String> = None;
+        let mut in_game = false;
+
+        fn add(map: &mut HashMap<String, Vec<String>>, k: String, v: &str) {
+            let l = map.entry(k).or_default();
+            if !l.iter().any(|x| x == v) {
+                l.push(v.to_string());
+            }
+        }
+
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with("game (") || line.starts_with("machine (") {
+                game = None;
+                in_game = true;
+                // some DATs put the name on the "game (" line
+                if let Some(c) = NAME_FIELD.captures(line) {
+                    game = Some(c[1].to_string());
+                    names.insert(c[1].to_string());
+                }
+                continue;
+            }
+            if line.starts_with("clrmamepro (") {
+                in_game = false;
+                continue;
+            }
+            if in_game && game.is_none() && line.starts_with("name ") {
+                if let Some(c) = QUOTED.captures(line) {
+                    game = Some(c[1].to_string());
+                    names.insert(c[1].to_string());
+                }
+                continue;
+            }
+            let Some(g) = game.clone() else { continue };
+            if line.starts_with("rom (") {
+                if let Some(c) = CRC_RE.captures(line) {
+                    add(&mut by_crc, c[1].to_uppercase(), &g);
+                }
+                if let Some(c) = SERIAL_RE.captures(line) {
+                    for k in serial_keys(&c[1]) {
+                        add(&mut by_serial, k, &g);
+                    }
+                }
+                let rest = line.strip_prefix("rom (").unwrap_or(line);
+                if let Some(c) = ROM_NAME.captures(rest) {
+                    let f = c.get(1).map(|m| m.as_str()).filter(|s| !s.is_empty())
+                        .or_else(|| c.get(2).map(|m| m.as_str())).unwrap_or("");
+                    let lower = f.to_lowercase();
+                    add(&mut by_file, lower.clone(), &g);
+                    let stem = lower.rsplit_once('.').map(|p| p.0).unwrap_or(&lower).to_string();
+                    add(&mut by_file, stem, &g);
+                }
+                continue;
+            }
+            if line.starts_with("serial ") {
+                if let Some(c) = SERIAL_RE.captures(line) {
+                    for k in serial_keys(&c[1]) {
+                        add(&mut by_serial, k, &g);
+                    }
+                }
+            }
+        }
+        Dat { by_crc, by_serial, by_file, names }
+    }
+
+    pub fn crc(&self, crc: &str) -> Vec<String> {
+        self.by_crc.get(&crc.to_uppercase()).cloned().unwrap_or_default()
+    }
+
+    pub fn serial(&self, s: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for k in serial_keys(s) {
+            if let Some(v) = self.by_serial.get(&k) {
+                push_unique(&mut out, v.clone());
+            }
+        }
+        out
+    }
+
+    pub fn file(&self, name: &str) -> Vec<String> {
+        self.by_file.get(&name.to_lowercase()).cloned().unwrap_or_default()
+    }
+}
+
+// ---- lists and URLs --------------------------------------------------------------------
+
+static PNG_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)href="([^"?#]+)\.png""#).unwrap());
+
+/// Names (no .png) from an HTML directory listing of thumbnails.
+pub fn parse_listing(html: &str) -> HashSet<String> {
+    PNG_LINK.captures_iter(html)
+        .filter_map(|c| c.get(1))
+        // '+' is a literal character in a name, not a space: protect it
+        // before decoding the %XX escapes
+        .map(|m| dec(&m.as_str().replace('+', "%2B")))
+        .filter_map(|s| s.rsplit('/').next().map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn thumb_dir(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Box => "Named_Boxarts",
+        Kind::Title => "Named_Titles",
+    }
+}
+
+/// The two places libretro keeps a thumbnail: the thumbnail server, then
+/// the set's GitHub repository (used when the first has no copy).
+pub fn thumb_urls(set: &str, kind: Kind, name: &str) -> Vec<String> {
+    let dir = thumb_dir(kind);
+    vec![
+        format!("https://thumbnails.libretro.com/{}/{}/{}.png", enc(set), dir, enc(name)),
+        format!(
+            "https://raw.githubusercontent.com/libretro-thumbnails/{}/HEAD/{}/{}.png",
+            set.replace(' ', "_"),
+            dir,
+            enc(name)
+        ),
+    ]
+}
+
+/// An image the finder downloaded, and the name it matched.
+pub struct Found {
+    pub bytes: Vec<u8>,
+    pub name: String,
+}
+
+// ---- session ---------------------------------------------------------------------------
+
+/// DATs / lists whose download failed, tried again after a minute.
+const RETRY: Duration = Duration::from_secs(60);
+const DAT_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+const INDEX_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+type DatCell = Arc<OnceCell<Option<Arc<Dat>>>>;
+type IndexCell = Arc<OnceCell<Option<Arc<HashSet<String>>>>>;
+type TitleIndex = HashMap<String, Vec<String>>;
+
+/// One scrape run's caches, shared by several tasks through an [Arc].
+pub struct Session {
+    net: Arc<Net>,
+    cache: PathBuf,
+    dats: Mutex<HashMap<String, DatCell>>,
+    indexes: Mutex<HashMap<(String, Kind), IndexCell>>,
+    titles: Mutex<HashMap<(String, Kind), Arc<TitleIndex>>>,
+    identified: Mutex<HashMap<(String, PathBuf), Vec<String>>>,
+    failed_at: Mutex<HashMap<String, Instant>>,
+}
+
+async fn file_state(path: &Path, max_age: Duration) -> (bool, bool) {
+    let Ok(md) = tokio::fs::metadata(path).await else {
+        return (false, false);
+    };
+    if !md.is_file() {
+        return (false, false);
+    }
+    let stale = md.modified().ok().and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age > max_age);
+    (true, stale)
+}
+
+/// A list or a DAT's text goes to a ".new" file first: a cut file (a full
+/// card, a closed app) is never mistaken for a complete list.
+async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(p) = path.parent() {
+        tokio::fs::create_dir_all(p).await.map_err(|e| e.to_string())?;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cache".to_string());
+    let tmp = path.with_file_name(format!("{name}.new"));
+    tokio::fs::write(&tmp, bytes).await.map_err(|e| e.to_string())?;
+    tokio::fs::rename(&tmp, path).await.map_err(|e| e.to_string())
+}
+
+impl Session {
+    pub fn new(net: Arc<Net>, cache: PathBuf) -> Session {
+        Session {
+            net,
+            cache,
+            dats: Mutex::new(HashMap::new()),
+            indexes: Mutex::new(HashMap::new()),
+            titles: Mutex::new(HashMap::new()),
+            identified: Mutex::new(HashMap::new()),
+            failed_at: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A DAT, loaded once per run. A failed download is retried after a
+    /// minute; a stale cached file is used when a refresh fails.
+    pub async fn dat(&self, src: &Source) -> Option<Arc<Dat>> {
+        let key = format!("dat:{}", src.dat);
+        loop {
+            let cell = {
+                let mut m = self.dats.lock().unwrap();
+                m.entry(key.clone()).or_insert_with(|| Arc::new(OnceCell::new())).clone()
+            };
+            if let Some(v) = cell.get() {
+                if v.is_none() {
+                    let expired = self.failed_at.lock().unwrap()
+                        .get(&key).is_some_and(|t| t.elapsed() >= RETRY);
+                    if expired {
+                        let mut m = self.dats.lock().unwrap();
+                        if m.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                            m.remove(&key);
+                        }
+                        continue;
+                    }
+                }
+                return v.clone();
+            }
+            let v = cell.get_or_init(|| self.load_dat(src)).await;
+            return v.clone();
+        }
+    }
+
+    async fn load_dat(&self, src: &Source) -> Option<Arc<Dat>> {
+        let key = format!("dat:{}", src.dat);
+        let path = self.cache.join("libretro").join("dat").join(format!("{}.dat", src.dat));
+        let url = format!(
+            "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/{}/{}.dat",
+            src.dir, enc(src.dat)
+        );
+        let (exists, stale) = file_state(&path, DAT_MAX_AGE).await;
+        let mut fresh = None;
+        if !exists || stale {
+            match self.net.get_text(&url).await {
+                Ok(Some(t)) if !t.trim().is_empty() => fresh = Some(t),
+                _ => {
+                    self.failed_at.lock().unwrap().insert(key.clone(), Instant::now());
+                }
+            }
+        }
+        if let Some(text) = fresh {
+            let _ = write_atomic(&path, text.as_bytes()).await;
+            let dat = tokio::task::spawn_blocking(move || Dat::parse(&text)).await.ok().map(Arc::new);
+            if dat.is_some() {
+                self.failed_at.lock().unwrap().remove(&key);
+            }
+            return dat;
+        }
+        if exists {
+            if let Ok(text) = tokio::fs::read_to_string(&path).await {
+                if !text.trim().is_empty() {
+                    return tokio::task::spawn_blocking(move || Dat::parse(&text)).await.ok().map(Arc::new);
+                }
+            }
+        }
+        None
+    }
+
+    /// The names a thumbnail set has, from its server listing or from the
+    /// GitHub tree API. Loaded once per run, cached for seven days.
+    pub async fn index(&self, set: &str, kind: Kind) -> Option<Arc<HashSet<String>>> {
+        let key = (set.to_string(), kind);
+        let fail_key = format!("index:{set}:{}", thumb_dir(kind));
+        loop {
+            let cell = {
+                let mut m = self.indexes.lock().unwrap();
+                m.entry(key.clone()).or_insert_with(|| Arc::new(OnceCell::new())).clone()
+            };
+            if let Some(v) = cell.get() {
+                if v.is_none() {
+                    let expired = self.failed_at.lock().unwrap()
+                        .get(&fail_key).is_some_and(|t| t.elapsed() >= RETRY);
+                    if expired {
+                        let mut m = self.indexes.lock().unwrap();
+                        if m.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                            m.remove(&key);
+                        }
+                        continue;
+                    }
+                }
+                return v.clone();
+            }
+            let v = cell.get_or_init(|| self.load_index(set, kind)).await;
+            return v.clone();
+        }
+    }
+
+    async fn load_index(&self, set: &str, kind: Kind) -> Option<Arc<HashSet<String>>> {
+        let fail_key = format!("index:{set}:{}", thumb_dir(kind));
+        let path = self.cache.join("libretro").join("index").join(set)
+            .join(format!("{}.txt", thumb_dir(kind)));
+        let (exists, stale) = file_state(&path, INDEX_MAX_AGE).await;
+        let mut fresh = None;
+        if !exists || stale {
+            let listing = format!(
+                "https://thumbnails.libretro.com/{}/{}/",
+                enc(set),
+                thumb_dir(kind)
+            );
+            let names = self.net.get_text(&listing).await.ok().flatten()
+                .map(|html| parse_listing(&html))
+                .filter(|n| !n.is_empty());
+            let names = match names {
+                Some(n) => Some(n),
+                None => self.github_tree(set, kind).await.filter(|n| !n.is_empty()),
+            };
+            match names {
+                Some(n) => fresh = Some(n),
+                None => {
+                    self.failed_at.lock().unwrap().insert(fail_key.clone(), Instant::now());
+                }
+            }
+        }
+        if let Some(names) = fresh {
+            let mut lines: Vec<&str> = names.iter().map(String::as_str).collect();
+            lines.sort_unstable();
+            let _ = write_atomic(&path, lines.join("\n").as_bytes()).await;
+            self.failed_at.lock().unwrap().remove(&fail_key);
+            return Some(Arc::new(names));
+        }
+        if exists {
+            if let Ok(text) = tokio::fs::read_to_string(&path).await {
+                let names: HashSet<String> = text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+                if !names.is_empty() {
+                    return Some(Arc::new(names));
+                }
+            }
+        }
+        None
+    }
+
+    /// The same list from the set's GitHub repository.
+    async fn github_tree(&self, set: &str, kind: Kind) -> Option<HashSet<String>> {
+        let dir = thumb_dir(kind);
+        let url = format!(
+            "https://api.github.com/repos/libretro-thumbnails/{}/git/trees/HEAD?recursive=1",
+            set.replace(' ', "_")
+        );
+        let text = self.net.get_text(&url).await.ok()??;
+        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let prefix = format!("{dir}/");
+        let names = json.get("tree")?.as_array()?.iter()
+            .filter_map(|e| e.get("path")?.as_str())
+            .filter_map(|p| p.strip_prefix(&prefix))
+            .filter_map(|p| p.strip_suffix(".png"))
+            .map(str::to_string)
+            .collect();
+        Some(names)
+    }
+
+    /// Whether a list or DAT for this source could not be had at all, for
+    /// error reporting when no art was found.
+    pub fn list_failed(&self, set: &str, kind: Kind, src: &Source) -> bool {
+        let fail_key = format!("index:{set}:{}", thumb_dir(kind));
+        let dat_key = format!("dat:{}", src.dat);
+        let failed = self.failed_at.lock().unwrap();
+        if failed.contains_key(&fail_key) {
+            let key = (set.to_string(), kind);
+            let ready = self.indexes.lock().unwrap()
+                .get(&key).and_then(|c| c.get()).is_some_and(|v| v.is_some());
+            if !ready {
+                return true;
+            }
+        }
+        if failed.contains_key(&dat_key) {
+            let ready = self.dats.lock().unwrap()
+                .get(&dat_key).and_then(|c| c.get()).is_some_and(|v| v.is_some());
+            if !ready {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn titles_for(&self, set: &str, kind: Kind, available: &HashSet<String>) -> Arc<TitleIndex> {
+        let key = (set.to_string(), kind);
+        if let Some(v) = self.titles.lock().unwrap().get(&key) {
+            return v.clone();
+        }
+        let ix = Arc::new(boxart_match::title_index(available.iter()));
+        self.titles.lock().unwrap().entry(key).or_insert_with(|| ix.clone()).clone()
+    }
+
+    /// Canonical names for one source's DAT, memoized per (dat, path).
+    async fn identified_for(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
+        let key = (src.dat.to_string(), path.to_path_buf());
+        if let Some(v) = self.identified.lock().unwrap().get(&key) {
+            return v.clone();
+        }
+        let names = self.identify_one(src, folder, path, crc_hint).await;
+        self.identified.lock().unwrap().entry(key).or_insert_with(|| names.clone()).clone()
+    }
+
+    async fn identify_one(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
+        let Some(dat) = self.dat(src).await else {
+            return Vec::new();
+        };
+        let p = path.to_path_buf();
+        let f = folder.to_string();
+        let serials = tokio::task::spawn_blocking(move || romident::serials(&p, &f))
+            .await.unwrap_or_default();
+        let is_zip = path.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+
+        // A file's CRC already computed for ScreenScraper is not read again;
+        // a zip's entries still are.
+        let mut crcs = Vec::new();
+        if let Some(h) = crc_hint {
+            crcs.push(h.to_uppercase());
+        }
+        if !(crc_hint.is_some() && !is_zip) {
+            let p = path.to_path_buf();
+            let also_large = serials.is_empty();
+            let computed = tokio::task::spawn_blocking(move || romident::crcs(&p, also_large))
+                .await.unwrap_or_default();
+            crcs.extend(computed);
+        }
+
+        let mut names = Vec::new();
+        for c in crcs {
+            push_unique(&mut names, dat.crc(&c));
+        }
+        for s in serials {
+            push_unique(&mut names, dat.serial(&s));
+        }
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        push_unique(&mut names, dat.file(&file_name));
+        if is_zip || ARCADE_DIRS.contains(&src.dir) {
+            let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            push_unique(&mut names, dat.file(&stem));
+        }
+        names
+    }
+
+    /// Canonical names over all of a folder's sources, in MainUI order.
+    pub async fn identify(&self, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        for src in sources(folder) {
+            let names = self.identified_for(&src, folder, path, crc_hint).await;
+            push_unique(&mut out, names);
+        }
+        out
+    }
+
+    /// The LIBRETRO branch of MainUI's find(): each source's own names first,
+    /// then all of them, then the thumbnail download. A GitHub symlink (a
+    /// short text file ending in .png) is followed, up to two levels.
+    pub async fn find(
+        &self,
+        folder: &str,
+        path: &Path,
+        file_stem: &str,
+        kind: Kind,
+        prefs: &[String],
+        crc_hint: Option<&str>,
+    ) -> Result<Option<Found>, String> {
+        let mut err: Option<String> = None;
+        let all = self.identify(folder, path, crc_hint).await;
+        for src in sources(folder) {
+            let available = self.index(src.thumbs, kind).await;
+            if self.list_failed(src.thumbs, kind, &src) && err.is_none() {
+                err = Some("libretro's lists couldn't be downloaded".to_string());
+            }
+            let avail = available.as_ref().map(|a| a.as_ref());
+            let titles = available.as_ref().map(|a| self.titles_for(src.thumbs, kind, a));
+            let titles_ref = titles.as_ref().map(|t| t.as_ref());
+            let one = self.identified_for(&src, folder, path, crc_hint).await;
+            let name = boxart_match::pick(&one, file_stem, avail, prefs, titles_ref)
+                .or_else(|| boxart_match::pick(&all, file_stem, avail, prefs, titles_ref));
+            let Some(name) = name else { continue };
+            for url in thumb_urls(src.thumbs, kind, &name) {
+                match self.download_image(&url, 0).await {
+                    Ok(Some(bytes)) => return Ok(Some(Found { bytes, name })),
+                    Ok(None) => {} // not there (404): try the next URL
+                    Err(e) => {
+                        if err.is_none() {
+                            err = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+        match err {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    async fn download_image(&self, url: &str, depth: u32) -> Result<Option<Vec<u8>>, String> {
+        let bytes = match self.net.get(url).await? {
+            Some(b) => b,
+            None => return Ok(None),
+        };
+        if image::guess_format(&bytes).is_ok() {
+            return Ok(Some(bytes));
+        }
+        // libretro-thumbnails stores duplicates as symlinks; GitHub serves
+        // the target's path as a short plain-text body.
+        if depth < 2 && !bytes.is_empty() && bytes.len() <= 512 {
+            let link = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !link.contains('\n') && link.to_ascii_lowercase().ends_with(".png") {
+                let next = resolve_link(url, &link);
+                return Box::pin(self.download_image(&next, depth + 1)).await;
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Resolve a symlink target relative to a URL's directory, encoding each
+/// path segment so names with spaces / '&' work too.
+fn resolve_link(url: &str, link: &str) -> String {
+    let dir = url.rfind('/').map(|i| &url[..i]).unwrap_or("");
+    let scheme_end = dir.find("://").map(|p| p + 3).unwrap_or(0);
+    let mut base = dir.to_string();
+    for raw in link.split('/') {
+        let seg = enc(raw);
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(i) = base.rfind('/') {
+                if i + 1 > scheme_end {
+                    base.truncate(i);
+                }
+            }
+            continue;
+        }
+        base.push('/');
+        base.push_str(&seg);
+    }
+    base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dat_parse_and_lookup() {
+        let dat = Dat::parse(
+            "clrmamepro (\n\tname \"No-Intro\"\n)\n\
+             game (\n\tname \"X (USA)\"\n\trom ( name \"x.nes\" size 1 crc ABCDEF01 serial \"SLUS-00594\" )\n)\n\
+             machine (\n\tname \"sf2\"\n\trom ( name \"sf2.zip\" size 2 crc 12345678 )\n)\n",
+        );
+        assert_eq!(dat.crc("abcdef01"), ["X (USA)"]);
+        assert!(dat.serial("SLUS-00594").iter().any(|n| n == "X (USA)"));
+        assert_eq!(dat.file("X.NES"), ["X (USA)"]);
+        assert_eq!(dat.file("x"), ["X (USA)"]);
+        assert_eq!(dat.crc("12345678"), ["sf2"]);
+        assert_eq!(dat.file("sf2.zip"), ["sf2"]);
+        // the header's name is not a game
+        assert!(dat.crc("00000000").is_empty());
+    }
+
+    #[test]
+    fn serial_key_forms() {
+        let a = serial_keys("SLUS-00594");
+        assert!(a.iter().any(|k| k == "SLUS00594"));
+        let b = serial_keys("SLPM-65002-0");
+        assert!(b.iter().any(|k| k == "SLPM65002"));
+        assert!(serial_keys("DL-DOL-GW7P-EUR").iter().any(|k| k == "GW7P"));
+    }
+
+    #[test]
+    fn listing_names() {
+        let n = parse_listing(
+            "<a href=\"Super%20Mario%20Bros.%20%26%20Toad%2B.png\">x</a>\n\
+             <A HREF=\"sub/Foo%20(USA).PNG\">y</A>\n\
+             <a href=\"index.html?x=1\">z</a>",
+        );
+        assert!(n.contains("Super Mario Bros. & Toad+"));
+        assert!(n.contains("Foo (USA)"));
+        assert_eq!(n.len(), 2);
+    }
+
+    #[test]
+    fn thumbnail_urls() {
+        let u = thumb_urls("Nintendo - Nintendo Entertainment System", Kind::Box, "Super Mario Bros. (World)");
+        assert_eq!(u[0], "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%20Entertainment%20System/Named_Boxarts/Super%20Mario%20Bros.%20%28World%29.png");
+        assert_eq!(u[1], "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_Entertainment_System/HEAD/Named_Boxarts/Super%20Mario%20Bros.%20%28World%29.png");
+        assert!(thumb_urls("MAME", Kind::Title, "sf2")[0].contains("/Named_Titles/sf2.png"));
+    }
+
+    #[test]
+    fn source_order() {
+        let names = |s: Vec<Source>| s.iter().map(|x| x.dat).collect::<Vec<_>>();
+        assert_eq!(names(sources("fbneo")), ["FBNeo - Arcade Games", "MAME"]);
+        assert_eq!(names(sources("mame")), ["MAME", "FBNeo - Arcade Games"]);
+        assert_eq!(names(sources("neogeo")), ["FBNeo - Arcade Games", "MAME"]);
+        assert_eq!(sources("wswan")[0].dat, "Bandai - WonderSwan");
+        assert_eq!(sources("amstradcpc")[0].dat, "Amstrad - CPC");
+        assert!(sources("unknown").is_empty());
+    }
+
+    /// Live smoke check, run with:
+    ///   cargo test --manifest-path src-tauri/Cargo.toml freeart_live -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn freeart_live() {
+        let net = Arc::new(Net::new().unwrap());
+        let cache = std::env::temp_dir().join(format!("x7livecheck-{}", std::process::id()));
+        let s = Session::new(net, cache.clone());
+        let set = "Nintendo - Nintendo Entertainment System";
+        let index = s.index(set, Kind::Box).await.expect("NES index");
+        println!("NES boxart index: {} names", index.len());
+        assert!(index.len() > 1000);
+        assert!(index.contains("Super Mario Bros. (World)"));
+
+        let src = sources("nes")[0];
+        let dat = s.dat(&src).await.expect("NES DAT");
+        println!("NES DAT: {} names, {} CRCs", dat.names.len(), dat.by_crc.len());
+        assert!(dat.names.len() > 1000);
+        assert!(dat.by_crc.len() > 1000);
+
+        // A game whose file name is the canonical name: no DAT hit, so it is
+        // matched by title against the index, then downloaded from GitHub
+        // (the thumbnail server has no copy of this set).
+        let game = cache.join("Super Mario Bros. (World).nes");
+        std::fs::write(&game, b"not a real rom").unwrap();
+        let found = s.find("nes", &game, "Super Mario Bros. (World)", Kind::Box, &[], None)
+            .await.unwrap().expect("find Super Mario Bros. (World)");
+        assert_eq!(found.name, "Super Mario Bros. (World)");
+        assert!(image::guess_format(&found.bytes).is_ok());
+        println!("found {}: {} bytes", found.name, found.bytes.len());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+}
