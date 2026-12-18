@@ -66,6 +66,11 @@ body {
   white-space: pre;
   line-height: normal;
 }
+/* text is never the target of the pointer unless it is a button itself:
+   a click or hover on a row's words reaches the row (or hint) under it */
+.t:not([data-act]) {
+  pointer-events: none;
+}
 .t.c {
   transform: translateX(-50%);
 }

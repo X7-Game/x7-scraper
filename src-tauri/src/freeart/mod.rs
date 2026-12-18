@@ -25,7 +25,7 @@ pub mod romident;
 pub mod thegamesdb;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use net::Net;
@@ -67,8 +67,8 @@ pub struct FreeArt {
     /// the free sources turned on, in the order they are tried
     order: Vec<&'static str>,
     libretro: libretro::Session,
-    launchbox: launchbox::Session,
-    tgdb: thegamesdb::Session,
+    launchbox: Arc<launchbox::Session>,
+    tgdb: Arc<thegamesdb::Session>,
 }
 
 /// a body that is a picture the label maker can read
@@ -79,8 +79,9 @@ fn is_picture(b: &[u8]) -> bool {
 impl FreeArt {
     /// `enabled`: the source ids of the settings (ScreenScraper's is left
     /// to the caller); `cache`: the app's cache folder.
-    pub fn new(cache: &Path, enabled: &[String]) -> Result<FreeArt, String> {
-        let net = Arc::new(Net::new()?);
+    /// cancel: the scrape's stop, which ends a request in flight.
+    pub fn new(cache: &Path, enabled: &[String], cancel: Arc<AtomicBool>) -> Result<FreeArt, String> {
+        let net = Arc::new(Net::with_cancel(cancel)?);
         let order = SOURCES
             .iter()
             .map(|(k, _)| *k)
@@ -88,8 +89,8 @@ impl FreeArt {
             .collect();
         Ok(FreeArt {
             libretro: libretro::Session::new(net.clone(), cache.to_path_buf()),
-            launchbox: launchbox::Session::new(cache.to_path_buf()),
-            tgdb: thegamesdb::Session::new(cache.to_path_buf()),
+            launchbox: Arc::new(launchbox::Session::new(cache.to_path_buf())),
+            tgdb: Arc::new(thegamesdb::Session::new(cache.to_path_buf())),
             net,
             cache: cache.to_path_buf(),
             order,
@@ -112,23 +113,31 @@ impl FreeArt {
 
     /// Before the games: the LaunchBox and TheGamesDB databases are read
     /// into their indexes when the scrape's systems need them (a download
-    /// of about 110 MB and 40 MB, once a month). Returns the warnings.
+    /// of about 110 MB and 40 MB, once a month). download false: only an
+    /// index that is there already is used (a single game's scrape).
+    /// Returns the warnings.
     pub async fn prepare(
         &self,
         folders: &[String],
+        download: bool,
         progress: &(dyn Fn(String) + Send + Sync),
         cancel: &AtomicBool,
     ) -> Vec<String> {
         let mut warn = Vec::new();
         if self.order.contains(&"launchbox")
             && folders.iter().any(|f| launchbox::supports(f))
-            && !launchbox::ensure(&self.net, &self.cache, progress, cancel, true).await
+            && !launchbox::ensure(&self.net, &self.cache, progress, cancel, download).await
+            && download
+            && !cancel.load(Ordering::SeqCst)
         {
             warn.push("The LaunchBox database could not be downloaded: it was left out".to_string());
         }
-        if self.order.contains(&"thegamesdb")
+        if !cancel.load(Ordering::SeqCst)
+            && self.order.contains(&"thegamesdb")
             && folders.iter().any(|f| thegamesdb::supports(f))
-            && !thegamesdb::ensure(&self.net, &self.cache, progress, cancel, true).await
+            && !thegamesdb::ensure(&self.net, &self.cache, progress, cancel, download).await
+            && download
+            && !cancel.load(Ordering::SeqCst)
         {
             warn.push("The TheGamesDB database could not be downloaded: it was left out".to_string());
         }
@@ -176,15 +185,19 @@ impl FreeArt {
                         names = Some(n);
                     }
                     let names = names.as_deref().unwrap_or_default();
+                    // the index lookups read and parse files: off the async threads
+                    let (f, n, pr) = (folder.to_string(), names.to_vec(), prefs.to_vec());
                     let url = if lb {
-                        self.launchbox.image_url_for(folder, names, kind, prefs)
+                        let s = self.launchbox.clone();
+                        tokio::task::spawn_blocking(move || s.image_url_for(&f, &n, kind, &pr)).await.ok().flatten()
                     } else {
                         let p = path.to_path_buf();
-                        let f = folder.to_string();
-                        let serials = tokio::task::spawn_blocking(move || romident::serials(&p, &f))
+                        let sf = folder.to_string();
+                        let serials = tokio::task::spawn_blocking(move || romident::serials(&p, &sf))
                             .await
                             .unwrap_or_default();
-                        self.tgdb.image_url_for(folder, &serials, names, kind, prefs)
+                        let s = self.tgdb.clone();
+                        tokio::task::spawn_blocking(move || s.image_url_for(&f, &serials, &n, kind, &pr)).await.ok().flatten()
                     };
                     let Some(url) = url else { continue };
                     match self.net.get(&url).await {
@@ -233,11 +246,11 @@ mod tests {
         ];
         let prefs: Vec<String> = vec!["USA".into(), "World".into(), "Europe".into(), "Japan".into()];
         for src in ["libretro", "launchbox", "thegamesdb"] {
-            let fa = FreeArt::new(&cache, &[src.to_string()]).unwrap();
+            let fa = FreeArt::new(&cache, &[src.to_string()], Arc::new(AtomicBool::new(false))).unwrap();
             let folders: Vec<String> = games.iter().map(|g| g.0.to_string()).collect();
             let cancel = AtomicBool::new(false);
             let t0 = std::time::Instant::now();
-            let w = rt.block_on(fa.prepare(&folders, &|m| eprintln!("  .. {m}"), &cancel));
+            let w = rt.block_on(fa.prepare(&folders, true, &|m| eprintln!("  .. {m}"), &cancel));
             eprintln!("{src}: prepared in {:.1}s {w:?}", t0.elapsed().as_secs_f64());
             for (folder, file, kind) in games {
                 let dir = roms.join(folder);

@@ -6,12 +6,15 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 
 pub struct Net {
     http: reqwest::Client,
+    /// the scrape's stop: a request in flight is dropped when it is set
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// What a big download did.
@@ -35,6 +38,27 @@ fn net_err(e: reqwest::Error) -> String {
 }
 
 impl Net {
+    /// A client whose requests end as soon as cancel is set.
+    pub fn with_cancel(cancel: Arc<AtomicBool>) -> Result<Net, String> {
+        let mut n = Net::new()?;
+        n.cancel = Some(cancel);
+        Ok(n)
+    }
+
+    fn stopped(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
+    }
+
+    /// resolves once the stop is set (never without one)
+    async fn until_stopped(&self) {
+        loop {
+            if self.stopped() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     pub fn new() -> Result<Net, String> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -44,18 +68,27 @@ impl Net {
             .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(net_err)?;
-        Ok(Net { http })
+        Ok(Net { http, cancel: None })
     }
 
     /// A small file: Some(bytes), None when the server does not have it
     /// (404 / 410). Retried on network trouble and busy servers (429, 5xx).
     pub async fn get(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+        tokio::select! {
+            r = self.get_inner(url) => r,
+            _ = self.until_stopped() => Err("stopped".into()),
+        }
+    }
+
+    async fn get_inner(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
         let mut last = String::new();
         for attempt in 0..3u32 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(1000 * (1 << attempt))).await;
             }
-            let r = match self.http.get(url).timeout(Duration::from_secs(90)).send().await {
+            // a stalled connection ends by the client's connect and read
+            // timeouts, a stop at once (get()); this bounds a slow trickle
+            let r = match self.http.get(url).timeout(Duration::from_secs(120)).send().await {
                 Ok(r) => r,
                 Err(e) => {
                     last = net_err(e);

@@ -332,6 +332,9 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         }
     }
     let order = regions::order(&file_regions, &ctx.settings.region);
+    if ctx.game_id.is_some() && ctx.ss().is_none() {
+        return Ok(Outcome::Error("A match picked by hand needs ScreenScraper, which is not used now".into()));
+    }
 
     // 1. ScreenScraper: the game, its details and its picture
     let mut meta: Option<GameMeta> = None;
@@ -385,8 +388,12 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         return Ok(Outcome::Error("ScreenScraper was left out of this scrape".into()));
     }
 
-    // 2. the free sources: the box front (the title screen of a board)
-    if let Some(kind) = free_kind(&ctx.settings.sticker, sys).filter(|_| ctx.free.supports(&t.folder)) {
+    // 2. the free sources: the box front (the title screen of a board).
+    // Not for a match the user picked by hand: they match by the file's
+    // own name and checksum, which is what the pick was meant to override
+    let free_kind = free_kind(&ctx.settings.sticker, sys)
+        .filter(|_| ctx.game_id.is_none() && ctx.free.supports(&t.folder));
+    if let Some(kind) = free_kind {
         let path = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
         let prefs = boxart_match::region_prefs(&regions::order(&[], &ctx.settings.region));
         let fit = if kind == Kind::Title { label::Fit::Screen } else { label::Fit::Crop };
@@ -441,6 +448,11 @@ async fn worker(ctx: Arc<Ctx>) {
         }
         let Some(task) = ctx.queue.lock().unwrap().pop_front() else { break };
         let outcome = match process(&ctx, &task).await {
+            // stopped in the middle of the game: not counted, it is left
+            Ok(Outcome::Error(_)) if ctx.cancel.load(Ordering::SeqCst) => {
+                ctx.queue.lock().unwrap().push_front(task);
+                break;
+            }
             Ok(o) => o,
             Err(fatal) => {
                 *ctx.fatal.lock().unwrap() = Some(fatal.clone());
@@ -567,7 +579,7 @@ pub async fn run(
         });
         return finish(&app, fin);
     }
-    let free = match FreeArt::new(&cache, &settings.sources) {
+    let free = match FreeArt::new(&cache, &settings.sources, cancel.clone()) {
         Ok(f) => f,
         Err(e) => {
             fin.message = Some(e);
@@ -625,7 +637,10 @@ pub async fn run(
         let say = move |m: String| {
             let _ = app2.emit("scrape-status", serde_json::json!({ "message": m }));
         };
-        let w = free.prepare(&folders, &say, &cancel).await;
+        // the LaunchBox and TheGamesDB downloads (100 MB and more) only for
+        // a scrape of whole systems; one game uses what is there already
+        let download = req.keys.is_none() && req.game_id.is_none();
+        let w = free.prepare(&folders, download, &say, &cancel).await;
         fin.warnings.extend(w);
         if cancel.load(Ordering::SeqCst) {
             fin.cancelled = true;

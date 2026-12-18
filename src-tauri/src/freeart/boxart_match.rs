@@ -192,13 +192,13 @@ pub fn pick(
         Some(ix) => ix.get(&t).map(|v| v.iter().collect()).unwrap_or_default(),
         None => available.iter().filter(|n| title(n) == t).collect(),
     };
-    // best score, then the shorter name, then the greater name (MainUI's
-    // maxWith(score, -length, name))
+    // best score, then the shorter name, then the smaller name (MainUI's
+    // maxWith(compareBy(score).thenBy(-length).thenByDescending(name)))
     let best = same.into_iter().max_by(|a, b| {
         score(a, source, prefs)
             .cmp(&score(b, source, prefs))
-            .then_with(|| b.len().cmp(&a.len()))
-            .then_with(|| a.cmp(b))
+            .then_with(|| b.chars().count().cmp(&a.chars().count()))
+            .then_with(|| b.cmp(a))
     })?;
     (score(best, source, prefs) > -100).then(|| best.clone())
 }
