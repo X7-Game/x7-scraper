@@ -122,13 +122,13 @@ impl FreeArt {
         let mut warn = Vec::new();
         if self.order.contains(&"launchbox")
             && folders.iter().any(|f| launchbox::supports(f))
-            && !launchbox::ensure(&self.net, &self.cache, progress, cancel).await
+            && !launchbox::ensure(&self.net, &self.cache, progress, cancel, true).await
         {
             warn.push("The LaunchBox database could not be downloaded: it was left out".to_string());
         }
         if self.order.contains(&"thegamesdb")
             && folders.iter().any(|f| thegamesdb::supports(f))
-            && !thegamesdb::ensure(&self.net, &self.cache, progress, cancel).await
+            && !thegamesdb::ensure(&self.net, &self.cache, progress, cancel, true).await
         {
             warn.push("The TheGamesDB database could not be downloaded: it was left out".to_string());
         }

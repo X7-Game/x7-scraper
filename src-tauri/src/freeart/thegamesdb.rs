@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde::de::{
@@ -370,6 +370,26 @@ impl<'de> Deserialize<'de> for StringList {
             fn visit_unit<E: de::Error>(self) -> Result<StringList, E> {
                 Ok(StringList(Vec::new()))
             }
+            // not an array (a string, a number, ...): empty, as after
+            // JsonPull.enter() declines a non-array
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<StringList, E> {
+                Ok(StringList(Vec::new()))
+            }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<StringList, A::Error> {
                 while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
                 Ok(StringList(Vec::new()))
@@ -412,6 +432,21 @@ impl<'de> Deserialize<'de> for UidEntry {
             fn visit_str<E: de::Error>(self, _v: &str) -> Result<UidEntry, E> {
                 Ok(UidEntry(None))
             }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<UidEntry, E> {
+                Ok(UidEntry(None))
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<UidEntry, E> {
+                Ok(UidEntry(None))
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<UidEntry, E> {
+                Ok(UidEntry(None))
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<UidEntry, E> {
+                Ok(UidEntry(None))
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<UidEntry, E> {
+                Ok(UidEntry(None))
+            }
             fn visit_none<E: de::Error>(self) -> Result<UidEntry, E> {
                 Ok(UidEntry(None))
             }
@@ -451,6 +486,24 @@ impl<'de> Deserialize<'de> for UidList {
                 Ok(UidList(Vec::new()))
             }
             fn visit_unit<E: de::Error>(self) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<UidList, E> {
+                Ok(UidList(Vec::new()))
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<UidList, E> {
                 Ok(UidList(Vec::new()))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UidList, A::Error> {
@@ -504,6 +557,30 @@ impl<'de> Deserialize<'de> for BoxEntry {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<BoxEntry, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(BoxEntry::default())
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<BoxEntry, E> {
+                Ok(BoxEntry::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<BoxEntry, E> {
                 Ok(BoxEntry::default())
             }
         }
@@ -594,8 +671,38 @@ impl<'de> DeserializeSeed<'de> for GameSeed<'_, '_> {
                     },
                 )))
             }
+            // not an object (a string, a number, null, an array):
+            // skipped, as JsonPull.skipRest skips it
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
         }
-        deserializer.deserialize_map(V { ctx: self.ctx })
+        deserializer.deserialize_any(V { ctx: self.ctx })
     }
 }
 
@@ -630,8 +737,37 @@ impl<'de> DeserializeSeed<'de> for GamesSeed<'_, '_> {
                 }
                 Ok(())
             }
+            // not an array: no games from it, no error
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
         }
-        deserializer.deserialize_seq(V { ctx: self.ctx })
+        deserializer.deserialize_any(V { ctx: self.ctx })
     }
 }
 
@@ -670,8 +806,37 @@ impl<'de> DeserializeSeed<'de> for BoxListSeed<'_, '_> {
                 }
                 Ok(())
             }
+            // not an array: no front from it, no error
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
         }
-        deserializer.deserialize_seq(V {
+        deserializer.deserialize_any(V {
             ctx: self.ctx,
             gid: self.gid,
         })
@@ -711,8 +876,38 @@ macro_rules! map_seed {
                         }
                         Ok(())
                     }
+                    // not an object: nothing in it, no error (JsonPull
+                    // enter() declining a value and skipping it)
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        Ok(())
+                    }
+                    fn visit_str<E: de::Error>(self, _v: &str) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_string<E: de::Error>(self, _v: String) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_i64<E: de::Error>(self, _v: i64) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_u64<E: de::Error>(self, _v: u64) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_f64<E: de::Error>(self, _v: f64) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_bool<E: de::Error>(self, _v: bool) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_none<E: de::Error>(self) -> Result<(), E> {
+                        Ok(())
+                    }
+                    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                        Ok(())
+                    }
                 }
-                deserializer.deserialize_map(V { ctx: self.ctx })
+                deserializer.deserialize_any(V { ctx: self.ctx })
             }
         }
     };
@@ -760,8 +955,36 @@ impl<'de> DeserializeSeed<'de> for BoxDataSeed<'_, '_> {
                 }
                 Ok(())
             }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
         }
-        deserializer.deserialize_map(V { ctx: self.ctx })
+        deserializer.deserialize_any(V { ctx: self.ctx })
     }
 }
 
@@ -801,8 +1024,36 @@ impl<'de> DeserializeSeed<'de> for TopSeed<'_, '_> {
                 }
                 Ok(())
             }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_string<E: de::Error>(self, _v: String) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_i64<E: de::Error>(self, _v: i64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_u64<E: de::Error>(self, _v: u64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_f64<E: de::Error>(self, _v: f64) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_bool<E: de::Error>(self, _v: bool) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
         }
-        deserializer.deserialize_map(V { ctx: self.ctx })
+        deserializer.deserialize_any(V { ctx: self.ctx })
     }
 }
 
@@ -813,7 +1064,9 @@ fn stopped() -> io::Error {
 /// Streams database-latest.json and writes `<platform id>.tsv` into
 /// `out_dir` for `platforms`: `id \t names \t serial keys \t region \t
 /// front box file`, games with a front box only. Bounded memory: the
-/// dump is read through visitors, never into a whole value.
+/// dump is read through visitors, never into a whole value. Odd
+/// entries (a non-object game, a non-array list, a null) are skipped,
+/// never an error for the whole build; writing no game at all is.
 pub fn build_index<R: Read>(
     reader: R,
     platforms: &HashSet<u32>,
@@ -883,6 +1136,12 @@ pub fn build_index<R: Read>(
     }
     for w in writers.values_mut() {
         w.flush()?;
+    }
+    if count.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "no front box art in the TheGamesDB dump",
+        ));
     }
     Ok(count)
 }
@@ -1085,23 +1344,53 @@ fn stamp_text(stamp: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// `index.new` in place of `index` (the old index gone first).
+fn remove_tree(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if path.exists() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+fn index_old(index: &Path) -> PathBuf {
+    index.with_file_name("index.old")
+}
+
+/// A crash between the two renames of [swap_index] can leave the index
+/// only in `index.old`: put it back.
+fn restore_old_index(index: &Path) {
+    let old = index_old(index);
+    if !index.exists() && old.exists() {
+        let _ = std::fs::rename(&old, index);
+    }
+}
+
+/// `index.new` in place of `index`, crash-safe: index -> index.old,
+/// index.new -> index, then index.old is removed; if the second rename
+/// fails, index.old is renamed back.
 fn swap_index(tmp: &Path, index: &Path) -> io::Result<()> {
+    let old = index_old(index);
     if index.exists() {
-        std::fs::remove_dir_all(index)?;
+        // a leftover from a crash after an earlier successful swap
+        if old.exists() {
+            remove_tree(&old)?;
+        }
+        std::fs::rename(index, &old)?;
     }
     match std::fs::rename(tmp, index) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::create_dir_all(index)?;
-            for entry in std::fs::read_dir(tmp)? {
-                let entry = entry?;
-                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                    std::fs::copy(entry.path(), index.join(entry.file_name()))?;
-                }
+        Ok(()) => {
+            if old.exists() {
+                let _ = remove_tree(&old);
             }
-            let _ = std::fs::remove_dir_all(tmp);
             Ok(())
+        }
+        Err(e) => {
+            if old.exists() {
+                let _ = std::fs::rename(&old, index);
+            }
+            Err(e)
         }
     }
 }
@@ -1146,19 +1435,31 @@ fn all_platform_ids() -> HashSet<u32> {
 /// Makes sure the TheGamesDB indexes exist and are at most a month old:
 /// downloads the dump to a file, streams it into the indexes, then
 /// deletes the dump either way. False when there is no index to use.
+/// With `download` false (a single-game scrape) an existing index is
+/// used as it is -- stale or not -- and with none there is no download
+/// at all. A `cancel` already set on entry returns at once, without
+/// any request.
 pub async fn ensure(
     net: &net::Net,
     cache: &Path,
     progress: &(dyn Fn(String) + Send + Sync),
     cancel: &AtomicBool,
+    download: bool,
 ) -> bool {
     use super::net::Fetched;
     let dir = cache.join("thegamesdb");
     let index = dir.join("index");
     let stamp = dir.join("dump.lastmodified");
+    restore_old_index(&index);
     let have = dir_nonempty(&index);
+    if cancel.load(Ordering::SeqCst) {
+        return have;
+    }
     if have && stamp_fresh(&stamp) {
         return true;
+    }
+    if !download {
+        return have;
     }
     let json = dir.join("database-latest.json");
     let result: bool = async {
@@ -1244,10 +1545,14 @@ pub async fn ensure(
 }
 
 /// Per scrape run: a folder's platform indexes are loaded once, on
-/// first use.
+/// first use (one [OnceLock] per folder, so concurrent callers share a
+/// single load; the caller runs [Session::image_url_for] off the async
+/// workers, in `spawn_blocking`). Owns its cache path only.
+type FolderLookup = Arc<OnceLock<Option<Arc<Lookup>>>>;
+
 pub struct Session {
     cache: PathBuf,
-    lookups: Mutex<HashMap<String, Option<Arc<Lookup>>>>,
+    lookups: Mutex<HashMap<String, FolderLookup>>,
 }
 
 impl Session {
@@ -1259,9 +1564,16 @@ impl Session {
     }
 
     fn lookup(&self, folder: &str) -> Option<Arc<Lookup>> {
-        if let Some(v) = self.lookups.lock().unwrap().get(folder) {
-            return v.clone();
-        }
+        let cell = {
+            let mut map = self.lookups.lock().unwrap();
+            map.entry(folder.to_string())
+                .or_insert_with(|| Arc::new(OnceLock::new()))
+                .clone()
+        };
+        cell.get_or_init(|| self.load(folder)).clone()
+    }
+
+    fn load(&self, folder: &str) -> Option<Arc<Lookup>> {
         let dir = self.cache.join("thegamesdb").join("index");
         let mut games: Vec<Game> = Vec::new();
         for platform in platforms(folder) {
@@ -1272,16 +1584,11 @@ impl Session {
                 }
             }
         }
-        let loaded = if games.is_empty() {
+        if games.is_empty() {
             None
         } else {
             Some(Arc::new(Lookup::new(games)))
-        };
-        self.lookups
-            .lock()
-            .unwrap()
-            .insert(folder.to_string(), loaded.clone());
-        loaded
+        }
     }
 
     /// The image URL for a game: by disc serial first, else by title
@@ -1560,6 +1867,163 @@ mod tests {
         );
     }
 
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "x7{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn odd_entries_are_skipped() {
+        // non-object games, non-array alternates/uids/boxart lists,
+        // non-object boxart entries, nulls: skipped, never an error
+        let odd = br#"{
+          "data": { "games": [
+            "not a game", 42, null, true, ["nested", "array"],
+            {"id": 1, "game_title": "Odd Game", "platform": 7, "region_id": 6,
+             "country_id": null, "alternates": "not-an-array", "uids": 17},
+            {"id": "2", "game_title": "Second Odd", "platform": "7",
+             "alternates": [null, 5, {"x": 1}, "Second Odd Alt"],
+             "uids": ["plain string", 9, null, {"uid": "SLUS-00594"}, {"nope": 1}, ["array"]]},
+            {"id": 3, "game_title": "Third Odd", "platform": 7,
+             "alternates": null, "uids": null}
+          ]},
+          "include": { "boxart": { "data": {
+            "1": "not an array",
+            "2": [42, null, "skip",
+                  {"type": null, "side": "front", "filename": "boxart/front/nope.jpg"},
+                  {"type": "boxart", "side": "front", "filename": "boxart/front/2-1.jpg"}],
+            "3": {"type": "boxart", "side": "front", "filename": "boxart/front/3-1.jpg"}
+          } } }
+        }"#;
+        let dir = temp_dir("tgdb-odd");
+        let platforms: HashSet<u32> = [7].into_iter().collect();
+        let counts = build_index(
+            Cursor::new(odd.to_vec()),
+            &platforms,
+            &dir,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        // only game 2 ends up with a front box
+        assert_eq!(counts.get(&7), Some(&1));
+        let games = parse_index(&std::fs::read_to_string(dir.join("7.tsv")).unwrap());
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].id, "2");
+        assert!(games[0].names.iter().any(|n| n == "Second Odd Alt"));
+        let lookup = Lookup::new(games);
+        assert_eq!(
+            lookup
+                .by_serial(&["SLUS-00594".to_string()])
+                .map(|g| g.id.as_str()),
+            Some("2")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // games kept but no front box at all: an error
+        let no_fronts = br#"{"data": {"games": [
+            {"id": 1, "game_title": "Boxless", "platform": 7, "alternates": [], "uids": []}]},
+          "include": {"boxart": {"data": {
+            "1": [{"type": "boxart", "side": "back", "filename": "boxart/back/1-1.jpg"}]}}}}"#;
+        let dir = temp_dir("tgdb-nofront");
+        assert!(build_index(
+            Cursor::new(no_fronts.to_vec()),
+            &platforms,
+            &dir,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_loads_once_concurrently() {
+        fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+        assert_send_sync_static::<Session>();
+        let dir = temp_dir("tgdb-session");
+        let idx = dir.join("thegamesdb").join("index");
+        std::fs::create_dir_all(&idx).unwrap();
+        std::fs::write(
+            idx.join("7.tsv"),
+            "1\tOdd Game\tSLUS00594\tUSA\tboxart/front/1-1.jpg\n",
+        )
+        .unwrap();
+        let session = Arc::new(Session::new(dir.clone()));
+        let want =
+            Some("https://cdn.thegamesdb.net/images/medium/boxart/front/1-1.jpg".to_string());
+        let results: Vec<Option<String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let session = Arc::clone(&session);
+                    s.spawn(move || {
+                        session.image_url_for(
+                            "nes",
+                            &["SLUS-00594".to_string()],
+                            &[],
+                            Kind::Box,
+                            &[],
+                        )
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(results.iter().all(|r| *r == want));
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_restores_on_failed_rename() {
+        let dir = temp_dir("tgdb-swap");
+        let index = dir.join("index");
+        let tmp = dir.join("index.new");
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(index.join("f"), "old").unwrap();
+        std::fs::write(tmp.join("f"), "new").unwrap();
+        swap_index(&tmp, &index).unwrap();
+        assert_eq!(std::fs::read_to_string(index.join("f")).unwrap(), "new");
+        assert!(!index_old(&index).exists());
+        let missing = dir.join("index.missing");
+        assert!(swap_index(&missing, &index).is_err());
+        assert_eq!(std::fs::read_to_string(index.join("f")).unwrap(), "new");
+        assert!(!index_old(&index).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ensure_download_flag_cancel_and_restore() {
+        let cache = temp_dir("tgdb-ensure");
+        let net = net::Net::new().unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = |_m: String| {};
+        assert!(!ensure(&net, &cache, &progress, &cancel, false).await);
+        let index = cache.join("thegamesdb").join("index");
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(index.join("x.tsv"), "x").unwrap();
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        let cancelled = AtomicBool::new(true);
+        assert!(ensure(&net, &cache, &progress, &cancelled, true).await);
+        std::fs::remove_dir_all(&index).unwrap();
+        assert!(!ensure(&net, &cache, &progress, &cancelled, true).await);
+        let old = cache.join("thegamesdb").join("index.old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("y.tsv"), "y").unwrap();
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(index.join("y.tsv").is_file());
+        assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     /// Live check (ignored): real download into a temp cache.
     /// `cargo test -- --ignored live_ --nocapture`
     #[tokio::test]
@@ -1570,7 +2034,7 @@ mod tests {
         let net = net::Net::new().unwrap();
         let cancel = AtomicBool::new(false);
         let started = std::time::Instant::now();
-        let ok = ensure(&net, &cache, &|m: String| println!("{m}"), &cancel).await;
+        let ok = ensure(&net, &cache, &|m: String| println!("{m}"), &cancel, true).await;
         println!("ensure -> {ok} in {:?}", started.elapsed());
         assert!(ok && has_index(&cache));
         let text =
