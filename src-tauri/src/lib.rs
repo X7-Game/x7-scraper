@@ -219,6 +219,44 @@ fn remove_label(path: String, folder: String, key: String) -> Result<(), String>
     }
 }
 
+/// the picture files a sticker can be made from
+const PICTURE_EXT: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+
+/// The picture file `src` as the sticker `dest` of a game of `sys`, made
+/// like a scraped one: the label file's bytes.
+fn make_custom_label(dest: &Path, sys: &systems::System, src: &Path) -> Result<Vec<u8>, String> {
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !PICTURE_EXT.contains(&ext.as_str()) {
+        return Err("That is not a picture: use a PNG, JPEG, WebP, GIF or BMP file".into());
+    }
+    let size = std::fs::metadata(src).map_err(|e| format!("The picture could not be read: {e}"))?.len();
+    if size > 64 << 20 {
+        return Err("The picture is too big (more than 64 MB)".into());
+    }
+    let bytes = std::fs::read(src).map_err(|e| format!("The picture could not be read: {e}"))?;
+    let fit = if sys.board { label::Fit::Screen } else { label::Fit::Crop };
+    let (w, h, px) =
+        label::convert(&bytes, sys.aspect(), fit).map_err(|_| "That file is not a picture the app can read".to_string())?;
+    let data = label::encode(w, h, &px);
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("The sticker could not be written: {e}"))?;
+    }
+    gamelist::write_atomic(dest, &data).map_err(|e| format!("The sticker could not be written: {e}"))?;
+    Ok(data)
+}
+
+/// The user's own picture (a file they chose or dropped) as the game's
+/// sticker; the new label file as base64.
+#[tauri::command]
+async fn set_custom_label(path: String, folder: String, key: String, image: String) -> Result<String, String> {
+    let dest = label_file(&path, &folder, &key)?;
+    let sys = systems::by_folder(&folder).ok_or("unknown system")?;
+    tauri::async_runtime::spawn_blocking(move || make_custom_label(&dest, sys, Path::new(&image)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|d| base64::engine::general_purpose::STANDARD.encode(d))
+}
+
 #[tauri::command]
 fn start_scrape(
     app: tauri::AppHandle,
@@ -330,6 +368,7 @@ pub fn run() {
             list_games,
             read_label,
             remove_label,
+            set_custom_label,
             start_scrape,
             cancel_scrape,
             search_games,
@@ -337,4 +376,31 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running X7 Game Scraper");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_picture_sticker() {
+        let dir = std::env::temp_dir().join(format!("x7own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("cover.PNG");
+        image::RgbImage::from_pixel(300, 200, image::Rgb([255, 0, 0])).save_with_format(&png, image::ImageFormat::Png).unwrap();
+        let snes = systems::by_folder("snes").unwrap();
+        let dest = dir.join("roms/snes/media/x7/Game (USA).sfc.x7l");
+        let data = make_custom_label(&dest, snes, &png).unwrap();
+        assert!(label::valid_bytes(&data));
+        assert!(label::valid_file(&dest));
+        // not a picture by name, or by content
+        assert!(make_custom_label(&dest, snes, &dir.join("game.sfc")).is_err());
+        let fake = dir.join("fake.jpg");
+        std::fs::write(&fake, b"not a jpeg at all").unwrap();
+        assert!(make_custom_label(&dest, snes, &fake).is_err());
+        // the good sticker is still there
+        assert!(label::valid_file(&dest));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

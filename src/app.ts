@@ -19,6 +19,7 @@ import {
   type SystemView,
   type UserInfo,
 } from "./api";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Input, type Btn, type Source } from "./input";
 import { Labels } from "./labels";
 import { systemModel } from "./models";
@@ -143,6 +144,8 @@ export class App {
   private badge = "";
   private badgeUntil = 0;
   private job: Job | null = null;
+  /** a file dragged over the window: may it be dropped, is it over the cartridge */
+  private drag: { ok: boolean; over: boolean } | null = null;
   private loading = false;
   private homeCams = new Map<string, Cam>();
   // the mouse: its controls show after it moves, and hide on a key or pad
@@ -201,6 +204,16 @@ export class App {
       progress: (p) => this.onProgress(p),
       finished: (f) => this.onFinished(f),
     });
+    // a picture dropped on the cartridge: its sticker (positions come in
+    // physical pixels)
+    getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const d = e.payload;
+        const at: [number, number] | null =
+          d.type === "leave" ? null : [d.position.x / window.devicePixelRatio, d.position.y / window.devicePixelRatio];
+        this.onDrag(d.type, at, d.type === "drop" ? d.paths : []);
+      })
+      .catch(() => {});
     try {
       [this.info, this.settings] = await Promise.all([api.appInfo(), api.getSettings()]);
     } catch (e) {
@@ -768,7 +781,7 @@ export class App {
   private optionRows(home: boolean): string[] {
     if (home) return ["Scrape the missing stickers", "Scrape every game again"];
     const g = this.games[this.selGame];
-    const rows = ["Scrape this game", "Choose the match by hand"];
+    const rows = ["Scrape this game", "Choose the match by hand", "Use your own picture…"];
     if (g?.hasLabel) rows.push("Remove the sticker");
     return rows;
   }
@@ -799,7 +812,8 @@ export class App {
           else if (!p.home && g) {
             if (p.sel === 0) this.scrape([this.gamesFolder], false, [g.key]);
             else if (p.sel === 1) this.openSearch(g);
-            else if (p.sel === 2) this.panel = { kind: "remove", sel: 0 };
+            else if (p.sel === 2) this.chooseOwnPicture();
+            else if (p.sel === 3) this.panel = { kind: "remove", sel: 0 };
           }
         }
         return;
@@ -818,6 +832,61 @@ export class App {
       case "search":
         return this.pressSearch(p, b);
     }
+  }
+
+  /** the file dialog: the user's own picture for the selected game */
+  private async chooseOwnPicture() {
+    const g = this.games[this.selGame];
+    if (!g) return;
+    const file = await api.pickImage().catch(() => null);
+    if (file) await this.useOwnPicture(g, file);
+  }
+
+  /** the picture file as the sticker of game g (of the open system) */
+  private async useOwnPicture(g: Game, file: string) {
+    if (!this.card) return;
+    if (this.job) return this.say("Wait for the scrape to finish");
+    const folder = this.gamesFolder;
+    try {
+      const b64 = await api.setCustomLabel(this.card.card.path, folder, g.key, file);
+      if (!g.hasLabel) {
+        const s = this.systems.find((x) => x.folder === folder);
+        if (s) s.labels++;
+      }
+      g.hasLabel = true;
+      this.labels.put(folder, g.key, b64);
+      this.lastStatus.set(`${folder}/${g.key}`, "Your own picture");
+      this.say("Sticker made from your picture");
+    } catch (e) {
+      this.say(errText(e));
+    }
+    this.dirty = true;
+  }
+
+  /**
+   * A file dragged over the window (Tauri's drag and drop, with the file's
+   * path): dropped on the cartridge in the middle of the Game page, it is
+   * that game's sticker. `at`: the pointer in CSS pixels of the window.
+   */
+  private onDrag(type: "enter" | "over" | "drop" | "leave", at: [number, number] | null, paths: string[]) {
+    const ok = this.page === "games" && this.g === "game" && !this.panel && !!this.games[this.selGame];
+    let over = false;
+    if (ok && at) {
+      const r = this.stage.getBoundingClientRect();
+      const x = ((at[0] - r.left) * 640) / r.width;
+      const y = ((at[1] - r.top) * 480) / r.height;
+      // the centre slot of the game carousel (gameSlot(0): 266 x 198 at 320, 247)
+      over = Math.abs(x - 320) <= 133 && Math.abs(y - 247) <= 99;
+    }
+    if (type === "drop") {
+      this.drag = null;
+      const g = this.games[this.selGame];
+      if (!ok || !g) this.say("Open a game first, then drop the picture on its cartridge");
+      else if (!over) this.say("Drop the picture on the cartridge in the middle");
+      else if (paths[0]) this.useOwnPicture(g, paths[0]);
+    } else if (type === "leave") this.drag = null;
+    else this.drag = { ok, over };
+    this.dirty = true;
   }
 
   private async removeSticker() {
@@ -1669,6 +1738,19 @@ export class App {
       h += U.textCenter(320, 424, 15, "black", label, 410);
       if (j.total) h += `<div class="bar" style="left:110px;top:444px;width:${Math.round((420 * j.done) / j.total)}px"></div>`;
       if (!this.panel || this.panel.kind === "message") hints = hints.filter(([b]) => b !== "START");
+    }
+    if (this.drag) {
+      const m = !this.drag.ok
+        ? "Open a game to drop a picture on its cartridge"
+        : this.drag.over
+          ? "Drop to make this picture the sticker"
+          : "Drop the picture on the cartridge in the middle";
+      // the drop target: the centre slot, outlined (solid while over it)
+      if (this.drag.ok)
+        h += `<div style="position:absolute;left:187px;top:148px;width:266px;height:198px;border-radius:12px;border:3px ${this.drag.over ? "solid" : "dashed"} ${U.C.accent};box-sizing:border-box;pointer-events:none"></div>`;
+      const w = Math.min(600, U.textWidth(15, m) + 24);
+      h += U.rr(320 - w / 2, 100, w, 30, 10, U.C.grey);
+      h += U.textCenter(320, 106, 15, "black", m, 576);
     }
     if (this.toast) {
       const tw = U.textWidth(15, this.toast);

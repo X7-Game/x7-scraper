@@ -149,6 +149,17 @@ export const api = {
   cancelScrape: () => invoke<void>("cancel_scrape"),
   searchGames: (folder: string, text: string) => invoke<SearchHit[]>("search_games", { folder, text }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  setCustomLabel: (path: string, folder: string, key: string, image: string) =>
+    invoke<string>("set_custom_label", { path, folder, key, image }),
+  pickImage: async (): Promise<string | null> => {
+    const r = await open({
+      multiple: false,
+      directory: false,
+      title: "Choose a picture for the sticker",
+      filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
+    });
+    return typeof r === "string" ? r : null;
+  },
   pickFolder: async (): Promise<string | null> => {
     const r = await open({ directory: true, multiple: false, title: "Choose the X7DATA drive of the SD card" });
     return typeof r === "string" ? r : null;

@@ -79,6 +79,10 @@ Press **X**, right-click, or click the game in the centre to open its options:
 - **Scrape this game:** scrape it again, even if it has a sticker.
 - **Choose the match by hand:** search ScreenScraper by name and pick the
   right game. Use it when a game is not found, or when it found the wrong one.
+- **Use your own picture…:** choose a PNG, JPEG, WebP, GIF or BMP file and it
+  becomes the sticker, cropped to the label like a scraped one. You can also
+  drag a picture file from your file manager and drop it on the cartridge in
+  the middle of the game page.
 - **Remove the sticker.**
 
 ### Settings
