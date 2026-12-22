@@ -1,6 +1,6 @@
 [package]
 name = "x7-scraper"
-version = "0.3.0"
+version = "0.4.0"
 description = "X7 Game Scraper: cartridge and disc stickers for X7 Game SD cards, from ScreenScraper, libretro, LaunchBox and TheGamesDB"
 authors = ["MarsInsanity"]
 license = "GPL-3.0-or-later"
