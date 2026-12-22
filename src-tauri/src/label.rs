@@ -80,21 +80,46 @@ fn decode_upright(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     Ok(img)
 }
 
-/// The picture (PNG, JPEG, ...) as a label for the aspect: (w, h, pixels).
-pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16>), String> {
-    let img = decode_upright(bytes)?;
-    let rgba = trim_transparent(&img.to_rgba8());
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
+/// The picture (PNG, JPEG, ...), upright, without a transparent margin.
+pub fn read(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let rgba = trim_transparent(&decode_upright(bytes)?.to_rgba8());
+    if rgba.width() == 0 || rgba.height() == 0 {
         return Err("empty picture".into());
     }
-    // composited on white, alpha dropped
-    let mut rgb = RgbImage::new(w, h);
+    Ok(rgba)
+}
+
+/// The picture composited on white, alpha dropped.
+pub fn on_white(rgba: &RgbaImage) -> RgbImage {
+    let mut rgb = RgbImage::new(rgba.width(), rgba.height());
     for (x, y, p) in rgba.enumerate_pixels() {
         let a = p[3] as u32;
         let mix = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
         rgb.put_pixel(x, y, image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]));
     }
+    rgb
+}
+
+/// A picture of the aspect as a label's pixels: (w, h, pixels).
+pub fn pack(img: &RgbImage, aspect: f64) -> (u32, u32, Vec<u16>) {
+    let (tw, th) = label_size(aspect);
+    let small = imageops::resize(img, tw, th, FilterType::Lanczos3);
+    let px = small
+        .pixels()
+        .map(|p| {
+            let r5 = (p[0] as u32 * 31 + 127) / 255;
+            let g6 = (p[1] as u32 * 63 + 127) / 255;
+            let b5 = (p[2] as u32 * 31 + 127) / 255;
+            ((r5 << 11) | (g6 << 5) | b5) as u16
+        })
+        .collect();
+    (tw, th, px)
+}
+
+/// The picture (PNG, JPEG, ...) as a label for the aspect: (w, h, pixels).
+pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16>), String> {
+    let rgb = on_white(&read(bytes)?);
+    let (w, h) = rgb.dimensions();
     let r = |v: f64| (v + 0.5).floor().max(1.0) as u32;
     let wide = w as f64 / h as f64 > aspect;
     let cropped = if fit == Fit::Screen && crop_loss(w, h, aspect) > 0.10 {
@@ -109,18 +134,7 @@ pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16
         let (x0, y0) = ((w - nw) / 2, (h - nh) / 2);
         imageops::crop_imm(&rgb, x0, y0, nw, nh).to_image()
     };
-    let (tw, th) = label_size(aspect);
-    let small = imageops::resize(&cropped, tw, th, FilterType::Lanczos3);
-    let px = small
-        .pixels()
-        .map(|p| {
-            let r5 = (p[0] as u32 * 31 + 127) / 255;
-            let g6 = (p[1] as u32 * 63 + 127) / 255;
-            let b5 = (p[2] as u32 * 31 + 127) / 255;
-            ((r5 << 11) | (g6 << 5) | b5) as u16
-        })
-        .collect();
-    Ok((tw, th, px))
+    Ok(pack(&cropped, aspect))
 }
 
 pub fn encode(w: u32, h: u32, px: &[u16]) -> Vec<u8> {

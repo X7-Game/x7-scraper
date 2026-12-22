@@ -64,17 +64,29 @@ pub fn regions(name: &str) -> Vec<String> {
     out
 }
 
-/// The title alone, compared without case, punctuation, accents or a
-/// leading / trailing article.
-pub fn title(name: &str) -> String {
+/// The title in small letters, without its (...) tags, accents and a leading
+/// or trailing article.
+fn words(name: &str) -> String {
     let t = name.split(" (").next().unwrap_or("");
     let t = t.split(" [").next().unwrap_or("").trim();
     let t = TRAILING_ARTICLE.replace_all(t, "$2");
     let t = LEADING_ARTICLE.replace(&t, "");
     // accents don't count ("Pokémon" = "Pokemon")
     let t: String = t.nfd().filter(|c| !is_combining_mark(*c)).collect();
-    let t = t.to_lowercase().replace('&', " and ").replace('\'', "");
-    NON_ALNUM.replace_all(&t, " ").trim().to_string()
+    t.to_lowercase().replace('&', " and ").replace('\'', "")
+}
+
+/// The title alone, compared without case, punctuation, accents or a
+/// leading / trailing article.
+pub fn title(name: &str) -> String {
+    NON_ALNUM.replace_all(&words(name), " ").trim().to_string()
+}
+
+/// [title], but signs and other scripts count: "Chrono Trigger+" and "Super
+/// Mario Bros. -2" are not "Chrono Trigger" and "Super Mario Bros. 2".
+pub fn close_title(name: &str) -> String {
+    let t: String = words(name).replace(" - ", " ").chars().filter(|c| !":,.!?".contains(*c)).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// [title] -> the names having it, for a whole picture set (built once).

@@ -626,18 +626,15 @@ pub fn game_system_id(j: &Value) -> u32 {
     num(&j["systeme"]["id"]) as u32
 }
 
-/// The URL of the picture of `kind` ("support-texture", "box-2D", ...)
-/// to use: the first support (disc 1) when there are several, in the
-/// region order.
-pub fn media_url(j: &Value, kind: &str, order: &[String]) -> Option<String> {
+/// The URLs of the pictures of `kind` ("support-texture", "box-2D", ...),
+/// the best first: in the region order, then the other regions. Of a game
+/// on several supports, the first one's (disc 1).
+pub fn media_urls(j: &Value, kind: &str, order: &[String]) -> Vec<String> {
     let medias = arr(&j["medias"]);
     let mut cands: Vec<&Value> = medias
         .iter()
         .filter(|m| text(&m["type"]).eq_ignore_ascii_case(kind) && !text(&m["url"]).is_empty())
         .collect();
-    if cands.is_empty() {
-        return None;
-    }
     // disc 1 (or no support number) first
     let first_support: Vec<&Value> = cands
         .iter()
@@ -650,12 +647,20 @@ pub fn media_url(j: &Value, kind: &str, order: &[String]) -> Option<String> {
     if !first_support.is_empty() {
         cands = first_support;
     }
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |m: &Value| {
+        let url = text(&m["url"]);
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    };
     for want in order {
         if let Some(m) = cands.iter().find(|m| text(&m["region"]) == *want) {
-            return Some(text(&m["url"]));
+            add(m);
         }
     }
-    Some(text(&cands[0]["url"]))
+    cands.iter().for_each(|m| add(m));
+    out
 }
 
 #[cfg(test)]
@@ -699,9 +704,9 @@ mod tests {
         assert_eq!(game_simple(&j, "editeur").unwrap(), "Sega");
         assert_eq!(game_system_id(&j), 1);
         // disc 1 before the region: the us texture is disc 2
-        assert_eq!(media_url(&j, "support-texture", &order).unwrap(), "https://x/tex-eu");
-        assert_eq!(media_url(&j, "box-2D", &order).unwrap(), "https://x/box-us");
-        assert!(media_url(&j, "flyer", &order).is_none());
+        assert_eq!(media_urls(&j, "support-texture", &order), ["https://x/tex-eu", "https://x/tex-jp"]);
+        assert_eq!(media_urls(&j, "box-2D", &order)[0], "https://x/box-us");
+        assert!(media_urls(&j, "flyer", &order).is_empty());
     }
 
     #[test]

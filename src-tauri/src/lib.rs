@@ -2,6 +2,7 @@
 //! X7 Game Scraper: the commands the window calls.
 
 mod card;
+mod fit;
 mod freeart;
 mod gamelist;
 mod hash;

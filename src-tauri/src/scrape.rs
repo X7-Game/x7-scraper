@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A scrape: for each game, find it on ScreenScraper (by checksums, then by
-//! name), turn its label (or box front) into roms/<system>/media/x7/<key>.x7l
-//! and collect its name and details; when ScreenScraper has no picture, or
-//! does not know the game, or cannot be used, the free sources are asked
-//! for the box front (the title screen for the arcade boards): libretro's
-//! thumbnails, LaunchBox and TheGamesDB, the ones MainUI uses (freeart).
-//! When a system's games are done, their details are merged into its
-//! gamelist.xml. The window follows along through events:
+//! name) and collect its name and details, then look for a picture that
+//! suits the system's 3D cartridge and turn it into
+//! roms/<system>/media/x7/<key>.x7l (fit). With the default setting that is
+//! ScreenScraper's scan of the label, else the label on LaunchBox's photo of
+//! the cartridge, else the box front of ScreenScraper or, when it has none,
+//! does not know the game or cannot be used, of the free sources:
+//! libretro's thumbnails, LaunchBox and TheGamesDB, the ones MainUI uses
+//! (freeart). The arcade boards get the title screen. When a system's games
+//! are done, their details are merged into its gamelist.xml. The window
+//! follows along through events:
 //!
 //!   scrape-started   { total }
 //!   scrape-status    { message }   (getting ready: database downloads)
@@ -26,10 +29,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+use crate::fit::{self, Shows, Sticker};
 use crate::freeart::{self, boxart_match, FreeArt, Kind};
 use crate::gamelist::{self, GameMeta, WriteOptions};
 use crate::hash::{self, RomInfo};
-use crate::label;
 use crate::regions;
 use crate::scan::{self, Game};
 use crate::settings::Settings;
@@ -157,39 +160,73 @@ impl Ctx {
     }
 }
 
-/// ScreenScraper's title screen: the arcade games' sticker (arcade boards
-/// have no label or box)
-const TITLE: &str = "sstitle";
+/// A kind of picture to look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// the cartridge's label (the disc, the card)
+    Label,
+    /// the front of the box
+    Box,
+    /// the title screen: the arcade games' sticker (arcade boards have no
+    /// label or box)
+    Title,
+}
 
-/// the picture kinds to try, in order, for the sticker setting
-fn sticker_kinds(setting: &str, sys: &System) -> Vec<&'static str> {
+/// How many pictures of a label a source is asked for, in the hope of one
+/// that suits the cartridge.
+const TRIES: usize = 3;
+
+/// the kinds of picture to look for, in order, for the sticker setting
+fn wants(setting: &str, sys: &System) -> Vec<Want> {
     // the arcade boards (mame, fbneo): always the title screen. For an
     // arcade game, ScreenScraper's "label" and "box" are photos of the
     // cabinet or flyers. The neogeo folder's cartridges keep the AES
     // label and box, then the title screen.
     if sys.board {
-        return vec![TITLE];
+        return vec![Want::Title];
     }
     let mut v = match setting {
-        "label" => vec!["support-texture"],
-        "box-label" => vec!["box-2D", "support-texture"],
-        _ => vec!["support-texture", "box-2D"],
+        "label" => vec![Want::Label],
+        "box-label" => vec![Want::Box, Want::Label],
+        _ => vec![Want::Label, Want::Box],
     };
     if sys.arcade {
-        v.push(TITLE);
+        v.push(Want::Title);
     }
     v
 }
 
-/// the picture the free sources are asked for: the title screen for the
-/// arcade boards, else the box front, which "Label only" rules out
-fn free_kind(setting: &str, sys: &System) -> Option<Kind> {
-    if sys.board {
-        Some(Kind::Title)
-    } else if setting == "label" {
-        None
-    } else {
-        Some(Kind::Box)
+/// ScreenScraper's pictures of the game, the ones to try first at the front
+fn ss_pictures(j: &Value, want: Want, sys: &System, order: &[String]) -> Vec<String> {
+    let kind = match want {
+        Want::Label => "support-texture",
+        Want::Box => "box-2D",
+        Want::Title => "sstitle",
+    };
+    let mut order = order.to_vec();
+    if want == Want::Label && sys.folder == "nes" {
+        // a Famicom label is far from a Game Pak's: after all the others
+        order.retain(|r| r != "jp");
+    }
+    ss::media_urls(j, kind, &order)
+}
+
+/// The stickers made while the pictures of a game are gone through: the
+/// first that suits the cartridge, else the one that lost the least of its
+/// picture.
+#[derive(Default)]
+struct Pick(Option<(Sticker, &'static str)>);
+
+impl Pick {
+    /// One more, from the source. True: nothing more to look for, for this
+    /// kind of picture. (There is always more than one kind of label: other
+    /// regions, other sources.)
+    fn offer(&mut self, want: Want, s: Sticker, source: &'static str) -> bool {
+        let enough = want != Want::Label || s.suits();
+        if self.0.as_ref().is_none_or(|(b, _)| s.loss < b.loss) {
+            self.0 = Some((s, source));
+        }
+        enough
     }
 }
 
@@ -299,26 +336,20 @@ async fn find(
     Ok(Ok(Some((j, true))))
 }
 
-/// the picture as the game's label file on the card: the file's bytes;
-/// Ok(None) when the picture could not be read
-async fn write_sticker(
-    ctx: &Ctx,
-    sys: &System,
-    t: &Task,
-    bytes: Vec<u8>,
-    fit: label::Fit,
-) -> Result<Option<Vec<u8>>, String> {
-    let aspect = sys.aspect();
-    let conv = tokio::task::spawn_blocking(move || label::convert(&bytes, aspect, fit)).await;
-    let Ok(Ok((w, h, px))) = conv else { return Ok(None) };
-    let data = label::encode(w, h, &px);
+/// the picture as a sticker; None when it can't be read or is not one of
+/// the system's cartridge
+async fn make(bytes: Vec<u8>, sys: &'static System, shows: Shows) -> Option<Sticker> {
+    tokio::task::spawn_blocking(move || fit::sticker(&bytes, sys, shows)).await.ok()?.ok()
+}
+
+/// the sticker as the game's label file on the card
+fn write_sticker(ctx: &Ctx, t: &Task, data: &[u8]) -> Result<(), String> {
     let path = scan::label_path(&ctx.card.join("roms").join(&t.folder), &t.game.key);
     path.parent()
         .map(std::fs::create_dir_all)
         .unwrap_or(Ok(()))
-        .and_then(|_| gamelist::write_atomic(&path, &data))
-        .map_err(|e| format!("writing the sticker to the card: {e}"))?;
-    Ok(Some(data))
+        .and_then(|_| gamelist::write_atomic(&path, data))
+        .map_err(|e| format!("writing the sticker to the card: {e}"))
 }
 
 async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
@@ -336,10 +367,11 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         return Ok(Outcome::Error("A match picked by hand needs ScreenScraper, which is not used now".into()));
     }
 
-    // 1. ScreenScraper: the game, its details and its picture
+    // 1. ScreenScraper: the game and its details
     let mut meta: Option<GameMeta> = None;
+    let mut found: Option<Value> = None;
     let mut by_name = false;
-    let mut ss_err: Option<String> = None;
+    let mut err: Option<String> = None;
     let mut crc: Option<String> = None;
     if let Some(client) = ctx.ss() {
         let rom = if ctx.game_id.is_some() {
@@ -358,29 +390,11 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         match find(ctx, client, sys, t, rom.as_ref()).await {
             Ok(Ok(Some((j, bn)))) => {
                 by_name = bn;
-                let m = meta_of(&j, t, &order, &ctx.settings.language);
-                for kind in sticker_kinds(&ctx.settings.sticker, sys) {
-                    let Some(url) = ss::media_url(&j, kind, &order) else { continue };
-                    let bytes = match client.download(&url).await {
-                        Ok(Some(b)) => b,
-                        Ok(None) => continue,
-                        Err(SsError::Fatal(why)) => {
-                            ctx.ss_refused(why)?;
-                            break;
-                        }
-                        Err(_) => continue,
-                    };
-                    let fit = if kind == TITLE { label::Fit::Screen } else { label::Fit::Crop };
-                    match write_sticker(ctx, sys, t, bytes, fit).await {
-                        Ok(Some(data)) => return Ok(Outcome::Sticker(Some(m), data, by_name, "ss")),
-                        Ok(None) => continue,
-                        Err(e) => return Ok(Outcome::Error(e)),
-                    }
-                }
-                meta = Some(m);
+                meta = Some(meta_of(&j, t, &order, &ctx.settings.language));
+                found = Some(j);
             }
             Ok(Ok(None)) => {}
-            Ok(Err(e)) => ss_err = Some(e),
+            Ok(Err(e)) => err = Some(e),
             Err(why) => ctx.ss_refused(why)?,
         }
     } else if ctx.client.is_some() && ctx.settings.sources.iter().any(|s| s == "ss") && !ctx.free.supports(&t.folder) {
@@ -388,33 +402,105 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         return Ok(Outcome::Error("ScreenScraper was left out of this scrape".into()));
     }
 
-    // 2. the free sources: the box front (the title screen of a board).
-    // Not for a match the user picked by hand: they match by the file's
-    // own name and checksum, which is what the pick was meant to override
-    let free_kind = free_kind(&ctx.settings.sticker, sys)
-        .filter(|_| ctx.game_id.is_none() && ctx.free.supports(&t.folder));
-    if let Some(kind) = free_kind {
-        let path = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
-        let prefs = boxart_match::region_prefs(&regions::order(&[], &ctx.settings.region));
-        let fit = if kind == Kind::Title { label::Fit::Screen } else { label::Fit::Crop };
-        match ctx.free.find(&t.folder, &path, &file_stem(&t.game), kind, &prefs, crc.as_deref()).await {
-            Ok(Some(art)) => match write_sticker(ctx, sys, t, art.bytes, fit).await {
-                Ok(Some(data)) => return Ok(Outcome::Sticker(meta, data, by_name, art.source)),
-                Ok(None) => {}
-                Err(e) => return Ok(Outcome::Error(e)),
-            },
-            Ok(None) => {}
-            Err(e) => {
-                if meta.is_none() && ss_err.is_none() {
-                    ss_err = Some(e);
+    // 2. the picture. The free sources are left out for a match the user
+    // picked by hand: they match by the file's own name and checksum, which
+    // is what the pick was meant to override
+    let free = ctx.game_id.is_none() && ctx.free.supports(&t.folder);
+    let path = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
+    let stem = file_stem(&t.game);
+    let prefs = boxart_match::region_prefs(&regions::order(&[], &ctx.settings.region));
+    let mut pick = Pick::default();
+    for want in wants(&ctx.settings.sticker, sys) {
+        if want == Want::Title && pick.0.is_some() {
+            break;
+        }
+        let shows = match want {
+            Want::Label => Shows::Label,
+            Want::Box => Shows::Box,
+            Want::Title => Shows::Screen,
+        };
+        let mut enough = false;
+        if let (Some(client), Some(j)) = (ctx.ss(), &found) {
+            for url in ss_pictures(j, want, sys, &order).iter().take(TRIES) {
+                let bytes = match client.download(url).await {
+                    Ok(Some(b)) => b,
+                    Ok(None) => continue,
+                    Err(SsError::Fatal(why)) => {
+                        ctx.ss_refused(why)?;
+                        break;
+                    }
+                    Err(_) => continue,
+                };
+                if let Some(s) = make(bytes, sys, shows).await {
+                    enough = pick.offer(want, s, "ss");
+                    if enough {
+                        break;
+                    }
                 }
             }
         }
+        if !enough && free {
+            match want {
+                Want::Label => {
+                    let say = |m: String| {
+                        let _ = ctx.app.emit("scrape-status", serde_json::json!({ "message": m }));
+                    };
+                    if let Some(w) = ctx.free.get_photos(&t.folder, &say, &ctx.cancel).await {
+                        ctx.result.lock().unwrap().warnings.push(w);
+                    }
+                    let urls = ctx.free.media(&t.folder, &path, &stem, &prefs, crc.as_deref()).await;
+                    for url in urls.iter().take(TRIES) {
+                        match ctx.free.get(url).await {
+                            Ok(Some(b)) => {
+                                if let Some(s) = make(b, sys, Shows::Media).await {
+                                    enough = pick.offer(want, s, freeart::MEDIA_SOURCE);
+                                    if enough {
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                err.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+                Want::Title if !sys.board => {}
+                Want::Box | Want::Title => {
+                    let kind = if want == Want::Box { Kind::Box } else { Kind::Title };
+                    match ctx.free.find(&t.folder, &path, &stem, kind, &prefs, crc.as_deref()).await {
+                        Ok(Some(art)) => {
+                            if let Some(s) = make(art.bytes, sys, shows).await {
+                                enough = pick.offer(want, s, art.source);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            err.get_or_insert(e);
+                        }
+                    }
+                }
+            }
+        }
+        if enough {
+            break;
+        }
+        if ctx.cancel.load(Ordering::SeqCst) {
+            // stopped: not a second-best sticker for want of a better one
+            return Ok(Outcome::Error("stopped".into()));
+        }
+    }
+    if let Some((s, source)) = pick.0 {
+        return Ok(match write_sticker(ctx, t, &s.data) {
+            Ok(()) => Outcome::Sticker(meta, s.data, by_name, source),
+            Err(e) => Outcome::Error(e),
+        });
     }
     if let Some(m) = meta {
         return Ok(Outcome::NoPicture(m, by_name));
     }
-    match ss_err {
+    match err {
         Some(e) => Ok(Outcome::Error(e)),
         None => Ok(Outcome::NotFound),
     }
@@ -638,7 +724,8 @@ pub async fn run(
             let _ = app2.emit("scrape-status", serde_json::json!({ "message": m }));
         };
         // the LaunchBox and TheGamesDB downloads (100 MB and more) only for
-        // a scrape of whole systems; one game uses what is there already
+        // a scrape of whole systems; one game uses what is there already, and
+        // gets LaunchBox's photos when it comes to that
         let download = req.keys.is_none() && req.game_id.is_none();
         let w = free.prepare(&folders, download, &say, &cancel).await;
         fin.warnings.extend(w);
@@ -728,31 +815,47 @@ mod tests {
 
     #[test]
     fn sticker_order() {
-        let snes = systems::by_folder("snes").unwrap();
-        let fbneo = systems::by_folder("fbneo").unwrap();
-        assert_eq!(sticker_kinds("label-box", snes), ["support-texture", "box-2D"]);
-        assert_eq!(sticker_kinds("label", snes), ["support-texture"]);
-        assert_eq!(sticker_kinds("box-label", snes), ["box-2D", "support-texture"]);
-        assert_eq!(sticker_kinds("label-box", fbneo), ["sstitle"]);
-        assert_eq!(sticker_kinds("box-label", fbneo), ["sstitle"]);
-        assert_eq!(sticker_kinds("label", fbneo), ["sstitle"]);
-        let mame = systems::by_folder("mame").unwrap();
-        assert_eq!(sticker_kinds("label-box", mame), ["sstitle"]);
-        let neogeo = systems::by_folder("neogeo").unwrap();
-        assert_eq!(sticker_kinds("box-label", neogeo), ["box-2D", "support-texture", "sstitle"]);
+        use Want::*;
+        let sys = |f| systems::by_folder(f).unwrap();
+        assert_eq!(wants("label-box", sys("snes")), [Label, Box]);
+        assert_eq!(wants("label", sys("snes")), [Label]);
+        assert_eq!(wants("box-label", sys("snes")), [Box, Label]);
+        for board in ["fbneo", "mame"] {
+            for setting in ["label-box", "box-label", "label"] {
+                assert_eq!(wants(setting, sys(board)), [Title]);
+            }
+        }
+        assert_eq!(wants("box-label", sys("neogeo")), [Box, Label, Title]);
+        // "Label only": no box fronts from anywhere
+        assert_eq!(wants("label", sys("neogeo")), [Label, Title]);
     }
 
     #[test]
-    fn free_source_pictures() {
-        let snes = systems::by_folder("snes").unwrap();
-        let mame = systems::by_folder("mame").unwrap();
-        let neogeo = systems::by_folder("neogeo").unwrap();
-        assert_eq!(free_kind("label-box", snes), Some(Kind::Box));
-        assert_eq!(free_kind("box-label", snes), Some(Kind::Box));
-        // "Label only": no box fronts from anywhere
-        assert_eq!(free_kind("label", snes), None);
-        assert_eq!(free_kind("label", mame), Some(Kind::Title));
-        assert_eq!(free_kind("label-box", neogeo), Some(Kind::Box));
+    fn label_regions() {
+        let media = |r: &str| serde_json::json!({"type": "support-texture", "url": format!("https://x/{r}"), "region": r});
+        let j = serde_json::json!({ "medias": [media("jp"), media("eu"), media("us")] });
+        let order: Vec<String> = ["jp", "us"].map(String::from).to_vec();
+        let of = |f| ss_pictures(&j, Want::Label, systems::by_folder(f).unwrap(), &order);
+        assert_eq!(of("snes"), ["https://x/jp", "https://x/us", "https://x/eu"]);
+        // the Famicom's label only when there is no Game Pak's
+        assert_eq!(of("nes")[0], "https://x/us");
+        assert!(ss_pictures(&j, Want::Box, systems::by_folder("nes").unwrap(), &order).is_empty());
+    }
+
+    #[test]
+    fn the_best_sticker() {
+        let s = |loss| Sticker { data: vec![], loss };
+        let mut p = Pick::default();
+        // a label that is cut too much: another one is looked for
+        assert!(!p.offer(Want::Label, s(0.7), "ss"));
+        assert!(!p.offer(Want::Label, s(0.8), "launchbox"));
+        assert_eq!(p.0.as_ref().map(|b| b.1), Some("ss"));
+        // a box front ends the search, and is used when it is cut less
+        assert!(p.offer(Want::Box, s(0.75), "libretro"));
+        assert_eq!(p.0.as_ref().map(|b| b.1), Some("ss"));
+        assert!(p.offer(Want::Box, s(0.2), "libretro"));
+        assert_eq!(p.0.as_ref().map(|b| b.1), Some("libretro"));
+        assert!(Pick::default().offer(Want::Label, s(0.1), "ss"));
     }
 
     #[test]

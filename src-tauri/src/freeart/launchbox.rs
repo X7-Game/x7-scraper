@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! LaunchBox Games Database (gamesdb.launchbox-app.com): its public
 //! Metadata.zip holds every game, alternate name and image. The index
-//! built from it keeps front boxes and, for the arcade boards, title
-//! screens ("Screenshot - Game Title"); games are matched by title,
-//! refusing ambiguous ones. Images come from
-//! images.launchbox-app.com/<FileName>. Ported from MainUI's
-//! LaunchBoxDb.kt and the LAUNCHBOX branch of FreeArt.kt.
+//! built from it keeps front boxes, the photos of the cartridge or disc
+//! from the front ("Cart - Front", "Disc", ...) and, for the arcade boards,
+//! title screens ("Screenshot - Game Title"); games are matched by title,
+//! and by what else the dump's name says when several have the title
+//! ([which]). Images come from images.launchbox-app.com/<FileName>. Ported
+//! from MainUI's LaunchBoxDb.kt and the LAUNCHBOX branch of FreeArt.kt (the
+//! cartridge photos and [which] are this app's own).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -106,6 +108,37 @@ const FOLDERS: &[&str] = &[
 ];
 
 pub const METADATA_URL: &str = "https://gamesdb.launchbox-app.com/Metadata.zip";
+
+/// A file of this name in the index says how its lines are laid out. An
+/// index of an older version of this app is without it: it has no photos of
+/// the cartridges, and is made again.
+pub(super) const LAYOUT: &str = "layout-2";
+
+/// The pictures of the cartridge or disc itself: a photo, then a fan's
+/// remake of one.
+const MEDIA: &[&str] = &["Cart - Front", "Fanart - Cart - Front", "Disc", "Fanart - Disc"];
+
+/// The ones that show what a platform's games came on. The arcade boards
+/// have none: their sticker is the title screen.
+fn media_types(platform: &str) -> &'static [&'static str] {
+    match platform {
+        "Arcade" => &[],
+        "Sega CD" | "NEC TurboGrafx-CD" | "Sony Playstation" => &MEDIA[2..],
+        _ => &MEDIA[..2],
+    }
+}
+
+/// A picture from this region can show the kind of cartridge the system's
+/// 3D model is.
+fn same_media(folder: &str, region: &str) -> bool {
+    match folder {
+        // a Famicom cartridge is not a Game Pak
+        "nes" => region != "Japan",
+        // the disk cards came out in Japan only: the others are cartridges
+        "fds" => region.is_empty() || region == "Japan",
+        _ => true,
+    }
+}
 
 /// The image URL for a LaunchBox file name (each path segment encoded).
 pub fn image_url(file: &str) -> String {
@@ -285,12 +318,12 @@ fn field(t: &str) -> Option<(&str, &str)> {
 }
 
 /// Streams Metadata.xml and writes `<platform>.tsv` into `out_dir` for
-/// `platforms`: `id \t name|alternate|... \t region=file|... \t file|...`
-/// (front boxes, then title screens for the Arcade platform only).
-/// Games with no front box -- and, off Arcade, no title screen either --
-/// are skipped, as in MainUI. One element per line and escaped text make
-/// a line reader safe. Lines are decoded lossily, so one bad UTF-8 byte
-/// does not abort the build. An error when no game at all is written.
+/// `platforms`: `id \t name|alternate|... \t region=file|... \t file|...
+/// \t region=file|...` (front boxes, title screens for the Arcade platform
+/// only, photos of the cartridge or disc). Games with none of them are
+/// skipped. One element per line and escaped text make a line reader safe.
+/// Lines are decoded lossily, so one bad UTF-8 byte does not abort the
+/// build. An error when no game at all is written.
 pub fn build_index<R: BufRead>(
     mut xml: R,
     platforms: &HashSet<&str>,
@@ -301,6 +334,7 @@ pub fn build_index<R: BufRead>(
     let mut games: HashMap<String, (String, Vec<String>)> = HashMap::new(); // id -> platform, names
     let mut boxes: HashMap<String, Vec<(String, String)>> = HashMap::new(); // id -> (region, file), front boxes
     let mut titles: HashMap<String, Vec<String>> = HashMap::new(); // id -> title screens
+    let mut media: HashMap<String, Vec<(usize, String, String)>> = HashMap::new(); // id -> (in MEDIA, region, file)
     let mut section = "";
     let mut cur: HashMap<String, String> = HashMap::new();
     let mut read: u64 = 0;
@@ -373,6 +407,11 @@ pub fn build_index<R: BufRead>(
                             .push((region.unwrap_or_default(), file));
                     } else if kind == "Screenshot - Game Title" {
                         titles.entry(id).or_default().push(file);
+                    } else if let Some(i) = MEDIA.iter().position(|m| *m == kind) {
+                        media
+                            .entry(id)
+                            .or_default()
+                            .push((i, region.unwrap_or_default(), file));
                     }
                 }
                 section = "";
@@ -398,15 +437,22 @@ pub fn build_index<R: BufRead>(
     let mut writers: HashMap<String, BufWriter<File>> = HashMap::new();
     for (id, (platform, names)) in &games {
         let front = boxes.get(id);
-        // Title screens are kept for Arcade only: other platforms follow
-        // MainUI (no front box, no entry), so a title-only duplicate
-        // cannot make a title ambiguous there.
+        // Title screens are kept for Arcade only: no other system uses
+        // them, and a title-only duplicate must not make a title ambiguous.
         let title = if platform == "Arcade" {
             titles.get(id)
         } else {
             None
         };
-        if front.is_none_or(Vec::is_empty) && title.is_none_or(Vec::is_empty) {
+        let types = media_types(platform);
+        let mut photos: Vec<&(usize, String, String)> = media
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|m| types.contains(&MEDIA[m.0]))
+            .collect();
+        photos.sort_by_key(|m| m.0); // the order within a type stays
+        if front.is_none_or(Vec::is_empty) && title.is_none_or(Vec::is_empty) && photos.is_empty() {
             continue;
         }
         let mut seen: Vec<&str> = Vec::new();
@@ -433,7 +479,12 @@ pub fn build_index<R: BufRead>(
                 .join("|")
         });
         let title_str = title.map_or_else(String::new, |b| b.join("|"));
-        writeln!(w, "{id}\t{}\t{box_str}\t{title_str}", clean.join("|"))?;
+        let photo_str = photos
+            .iter()
+            .map(|(_, r, f)| format!("{r}={f}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        writeln!(w, "{id}\t{}\t{box_str}\t{title_str}\t{photo_str}", clean.join("|"))?;
         *count.entry(platform.clone()).or_insert(0) += 1;
     }
     for w in writers.values_mut() {
@@ -445,33 +496,37 @@ pub fn build_index<R: BufRead>(
             "no games in the LaunchBox index",
         ));
     }
+    std::fs::write(out_dir.join(LAYOUT), "")?;
     Ok(count)
 }
 
-/// A game in a platform index: its names, front boxes by region, title screens.
+/// A game in a platform index: its names, front boxes by region, title
+/// screens, photos of its cartridge or disc by region.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Game {
     pub id: String,
     pub names: Vec<String>,
     pub boxes: Vec<(String, String)>,
     pub titles: Vec<String>,
+    pub media: Vec<(String, String)>,
 }
 
-/// One index file's lines; 3-column lines (no titles) are tolerated.
+/// One index file's lines; the ones of an older index (3 or 4 columns) too.
 pub fn parse_index(text: &str) -> Vec<Game> {
+    let by_region = |part: &str| -> Vec<(String, String)> {
+        part.split('|')
+            .filter_map(|rf| {
+                rf.find('=')
+                    .map(|i| (rf[..i].to_string(), rf[i + 1..].to_string()))
+            })
+            .collect()
+    };
     text.lines()
         .filter_map(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
             if parts.len() < 3 {
                 return None;
             }
-            let boxes = parts[2]
-                .split('|')
-                .filter_map(|rf| {
-                    rf.find('=')
-                        .map(|i| (rf[..i].to_string(), rf[i + 1..].to_string()))
-                })
-                .collect();
             let titles = if parts.len() >= 4 && !parts[3].is_empty() {
                 parts[3]
                     .split('|')
@@ -484,8 +539,9 @@ pub fn parse_index(text: &str) -> Vec<Game> {
             Some(Game {
                 id: parts[0].to_string(),
                 names: parts[1].split('|').map(str::to_string).collect(),
-                boxes,
+                boxes: by_region(parts[2]),
                 titles,
+                media: parts.get(4).map(|p| by_region(p)).unwrap_or_default(),
             })
         })
         .collect()
@@ -538,30 +594,124 @@ impl Lookup {
         }
     }
 
-    /// The game called `source`, or null when no game -- or more than one
-    /// on the same platform -- has that title: it can't be told apart.
-    pub fn find(&self, source: &str) -> Option<&Game> {
-        for k in keys(source) {
-            for (pi, map) in self.by_title.iter().enumerate() {
-                if let Some(hits) = map.get(&k) {
-                    return if hits.len() == 1 {
-                        Some(&self.platforms[pi][hits[0]])
-                    } else {
-                        None
-                    };
-                }
-            }
+    /// The games of each platform in turn that are called `source`.
+    fn called<'a>(&'a self, source: &str) -> impl Iterator<Item = Vec<&'a Game>> + 'a {
+        keys(source).into_iter().flat_map(move |k| {
+            self.by_title
+                .iter()
+                .zip(&self.platforms)
+                .filter_map(move |(map, games)| map.get(&k).map(|hits| hits.iter().map(|i| &games[*i]).collect()))
+        })
+    }
+
+    /// The game called `source`, for its box front or title screen, or None
+    /// when no game with either has that title, or more than one on the same
+    /// platform that [which] can't tell apart.
+    pub fn find(&self, source: &str, prefs: &[String]) -> Option<&Game> {
+        let hits = self
+            .called(source)
+            .map(|mut g| {
+                g.retain(|g| !g.boxes.is_empty() || !g.titles.is_empty());
+                g
+            })
+            .find(|g| !g.is_empty())?;
+        which(hits, source, prefs)
+    }
+
+    /// The game called `source` that has a photo of its cartridge or disc.
+    /// A game of that title that has a box front only counts too: the photo
+    /// may be of the other publisher's "Tetris".
+    pub fn find_media(&self, source: &str, prefs: &[String]) -> Option<&Game> {
+        for hits in self.called(source) {
+            let game = which(hits, source, prefs)?;
+            if !game.media.is_empty() {
+                return Some(game);
+            } // else the next platform's
         }
         None
     }
 }
 
-/// The front box to use: the dump's own region (from its name's tags),
-/// then `prefs`, then World, then any.
-pub fn pick_box(game: &Game, source: &str, prefs: &[String]) -> Option<String> {
-    if game.boxes.is_empty() {
-        return None;
+/// The regions a name's (...) tags say, the ways LaunchBox's users write
+/// them: "(Japan)", "(US Version)", "(NA/Europe)", "(Famicom Version)"; not
+/// the publisher in "(Telegames USA)".
+fn said_regions(name: &str) -> Vec<&'static str> {
+    let region = |word: &str| match word {
+        "usa" | "us" | "na" | "america" | "american" => Some("USA"),
+        "japan" | "jp" | "japanese" | "famicom" => Some("Japan"),
+        "europe" | "eu" | "european" | "pal" => Some("Europe"),
+        "australia" | "australian" => Some("Australia"),
+        "brazil" | "brazilian" => Some("Brazil"),
+        "korea" | "korean" => Some("Korea"),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for tag in boxart_match::tags(name) {
+        let tag = tag.to_lowercase();
+        let words = || tag.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !["north", "version"].contains(w));
+        if words().all(|w| region(w).is_some()) {
+            out.extend(words().filter_map(region));
+        }
     }
+    out
+}
+
+/// Of the games of one title on a platform, the one the dump's name means.
+/// LaunchBox has hacks, prototypes and other publishers' games under the
+/// title of a famous one ("Tetris (Tengen)", "Chrono Trigger+", "Pokémon
+/// Crystal Version (Emu Edition)" as another name of a hack). What counts,
+/// in this order: a tag of the dump's name in the game's, the region, and
+/// how the title is spelled, as the game's main name first. Between equals
+/// a game with many times the pictures is the known one; else None: they
+/// can't be told apart.
+fn which<'a>(hits: Vec<&'a Game>, source: &str, prefs: &[String]) -> Option<&'a Game> {
+    if hits.len() < 2 {
+        return hits.first().copied();
+    }
+    let wanted = keys(source);
+    let close = boxart_match::close_title(source);
+    let mut regions = boxart_match::regions(source);
+    regions.extend(regions.clone().iter().filter_map(|r| parent(r)).map(str::to_string));
+    if regions.is_empty() {
+        regions.extend(prefs.first().cloned());
+    }
+    let tags: Vec<String> = boxart_match::tags(source).iter().map(|t| t.to_lowercase()).collect();
+    let score = |g: &Game| {
+        let called: Vec<&String> = g.names.iter().filter(|n| keys(n).iter().any(|k| wanted.contains(k))).collect();
+        let plain = |n: &str| boxart_match::tags(n).is_empty();
+        let tag = called.iter().flat_map(|n| boxart_match::tags(n)).any(|t| tags.contains(&t.to_lowercase()));
+        let said: Vec<&str> = called.iter().flat_map(|n| said_regions(n)).collect();
+        let region = if said.iter().any(|r| regions.iter().any(|x| x == r)) {
+            1
+        } else if said.is_empty() || called.iter().any(|n| plain(n)) {
+            0
+        } else {
+            -1 // another region's
+        };
+        let same = |n: &str| plain(n) && boxart_match::close_title(n) == close;
+        let main = g.names.first().filter(|n| called.contains(n));
+        let spelled = match main {
+            Some(n) if same(n) => 3,
+            Some(_) => 2,
+            None if called.iter().any(|n| same(n)) => 1,
+            None => 0,
+        };
+        (tag, region, spelled)
+    };
+    let best = hits.iter().map(|g| score(g)).max()?;
+    let mut top: Vec<&Game> = hits.into_iter().filter(|g| score(g) == best).collect();
+    let pictures = |g: &Game| g.boxes.len() + g.media.len();
+    top.sort_by_key(|g| std::cmp::Reverse(pictures(g)));
+    match top[..] {
+        [one] => Some(one),
+        [one, next, ..] if pictures(one) >= 4 * pictures(next).max(1) => Some(one),
+        _ => None,
+    }
+}
+
+/// Pictures by region, the best first: the dump's own region (from its
+/// name's tags), then `prefs`, then World, then any.
+fn best_first<'a>(pics: &'a [(String, String)], source: &str, prefs: &[String]) -> Vec<&'a (String, String)> {
     let own = boxart_match::regions(source);
     let mut wanted: Vec<String> = Vec::new();
     let push = |r: &str, wanted: &mut Vec<String>| {
@@ -581,24 +731,28 @@ pub fn pick_box(game: &Game, source: &str, prefs: &[String]) -> Option<String> {
         push(r, &mut wanted);
     }
     push("World", &mut wanted);
+    let mut out: Vec<&(String, String)> = Vec::new();
+    let mut add = |of: &dyn Fn(&str) -> bool| {
+        for p in pics {
+            if of(&p.0) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    };
     for r in &wanted {
-        let names: Vec<&str> = region_names(r)
-            .map(<[&str]>::to_vec)
-            .unwrap_or_else(|| vec![r.as_str()]);
-        if let Some((_, file)) = game
-            .boxes
-            .iter()
-            .find(|(br, _)| names.contains(&br.as_str()))
-        {
-            return Some(file.clone());
+        match region_names(r) {
+            Some(names) => add(&|br| names.contains(&br)),
+            None => add(&|br| br == r),
         }
     }
-    (game
-        .boxes
-        .iter()
-        .find(|(r, _)| r.is_empty())
-        .or_else(|| game.boxes.first()))
-    .map(|(_, f)| f.clone())
+    add(&str::is_empty);
+    add(&|_| true);
+    out
+}
+
+/// The front box to use.
+pub fn pick_box(game: &Game, source: &str, prefs: &[String]) -> Option<String> {
+    best_first(&game.boxes, source, prefs).first().map(|(_, f)| f.clone())
 }
 
 fn dir_nonempty(path: &Path) -> bool {
@@ -727,12 +881,19 @@ fn all_platform_names() -> Vec<String> {
     out
 }
 
-/// Makes sure the LaunchBox index exists and is at most a month old:
-/// downloads Metadata.zip (skipped when unchanged) and reads it into
-/// per-platform indexes, then deletes it. False when it failed (or was
-/// stopped) and there is no older index to use. With `download` false
-/// (a single-game scrape) an existing index is used as it is -- stale
-/// or not -- and with none there is no download at all. A `cancel`
+/// Is there an index of this version's [LAYOUT], with the photos of the
+/// cartridges?
+pub fn has_photos(cache: &Path) -> bool {
+    cache.join("launchbox").join("index").join(LAYOUT).is_file()
+}
+
+/// Makes sure the LaunchBox index exists, is of this version's [LAYOUT]
+/// and at most a month old: downloads Metadata.zip (skipped when
+/// unchanged) and reads it into per-platform indexes, then deletes it.
+/// False when it failed (or was stopped) and there is no older index to
+/// use. With `download` false
+/// (the start of a single-game scrape) an existing index is used as it is
+/// -- stale or not -- and with none there is no download at all. A `cancel`
 /// already set on entry returns at once, without any request.
 pub async fn ensure(
     net: &net::Net,
@@ -747,10 +908,11 @@ pub async fn ensure(
     let stamp = dir.join("metadata.lastmodified");
     restore_old_index(&index);
     let have = dir_nonempty(&index);
+    let current = has_photos(cache);
     if cancel.load(Ordering::SeqCst) {
         return have;
     }
-    if have && stamp_fresh(&stamp) {
+    if current && stamp_fresh(&stamp) {
         return true;
     }
     if !download {
@@ -760,7 +922,7 @@ pub async fn ensure(
     let result: bool = async {
         let _ = std::fs::create_dir_all(&dir);
         progress("Downloading the LaunchBox database...".to_string());
-        let ims = if have { stamp_text(&stamp) } else { None };
+        let ims = if current { stamp_text(&stamp) } else { None };
         let fetched = match net
             .download_to(
                 METADATA_URL,
@@ -866,6 +1028,11 @@ impl Session {
         }
     }
 
+    /// The index is a new one: it is read when it is needed next.
+    pub fn forget(&self) {
+        self.lookups.lock().unwrap().clear();
+    }
+
     fn lookup(&self, folder: &str) -> Option<Arc<Lookup>> {
         let cell = {
             let mut map = self.lookups.lock().unwrap();
@@ -914,7 +1081,7 @@ impl Session {
     ) -> Option<String> {
         let lookup = self.lookup(folder)?;
         for name in names_to_try {
-            let Some(game) = lookup.find(name) else {
+            let Some(game) = lookup.find(name, prefs) else {
                 continue;
             };
             let file = match kind {
@@ -926,6 +1093,28 @@ impl Session {
             }
         }
         None
+    }
+
+    /// The URLs of the pictures of the game's cartridge or disc, the best
+    /// first, for the first of `names_to_try` that has any.
+    pub fn media_urls(&self, folder: &str, names_to_try: &[String], prefs: &[String]) -> Vec<String> {
+        let Some(lookup) = self.lookup(folder) else {
+            return Vec::new();
+        };
+        for name in names_to_try {
+            let Some(game) = lookup.find_media(name, prefs) else {
+                continue;
+            };
+            let urls: Vec<String> = best_first(&game.media, name, prefs)
+                .into_iter()
+                .filter(|(r, _)| same_media(folder, r))
+                .map(|(_, f)| image_url(f))
+                .collect();
+            if !urls.is_empty() {
+                return urls;
+            }
+        }
+        Vec::new()
     }
 }
 
@@ -1102,17 +1291,17 @@ mod tests {
         let lookup = Lookup::new(vec![games]);
         // article/punctuation/space-insensitive, via an alternate name
         assert_eq!(
-            lookup.find("Super Mario Brothers").map(|g| g.id.as_str()),
+            lookup.find("Super Mario Brothers", &[]).map(|g| g.id.as_str()),
             Some("1")
         );
         assert_eq!(
-            lookup.find("Tom and Jerry").map(|g| g.id.as_str()),
+            lookup.find("Tom and Jerry", &[]).map(|g| g.id.as_str()),
             Some("2")
         ); // &amp; -> "and"
-        assert!(lookup.find("Unwanted Game").is_none());
+        assert!(lookup.find("Unwanted Game", &[]).is_none());
         // the title-only NES duplicate was dropped at build time
         assert_eq!(
-            lookup.find("Super Mario Bros.").map(|g| g.id.as_str()),
+            lookup.find("Super Mario Bros.", &[]).map(|g| g.id.as_str()),
             Some("1")
         );
 
@@ -1149,13 +1338,50 @@ mod tests {
         assert_eq!(games.len(), 3);
         assert!(games[0].titles.is_empty()); // 3 columns tolerated
         let lookup = Lookup::new(vec![games]);
-        assert!(lookup.find("Tetris").is_none()); // ambiguous on one platform
-        assert_eq!(lookup.find("Solo").map(|g| g.id.as_str()), Some("3"));
+        assert!(lookup.find("Tetris", &[]).is_none()); // ambiguous on one platform
+        assert_eq!(lookup.find("Solo", &[]).map(|g| g.id.as_str()), Some("3"));
         // an out-of-range numeric entity is kept as-is
         assert_eq!(
             unescape("a &#999999999; b &#xD800; &amp;"),
             "a &#999999999; b &#xD800; &"
         );
+    }
+
+    /// Games of LaunchBox that share a title, and the one a dump's name means.
+    #[test]
+    fn games_of_one_title() {
+        let l = Lookup::new(vec![parse_index(
+            "1\tChrono Trigger\t=a|=b\t\t=c\n2\tChrono Trigger+\t=d\n\
+             3\tTetris\t=a|=b\t\t=c\n4\tTetris: The Soviet Mind Game|Tetris (Tengen)\t=d\t\t=e\n5\tTetris (Bullet-Proof Software)\t=f\t\t=g\n\
+             6\tStar Wars|Star Wars (Europe)\t=a\t\t=b\n7\tStar Wars (Japan)|Star Wars (Namco)\t=c\t\t=d\n\
+             8\tPokémon Crystal Version\t=a\t\t=b\n9\tPokémon: Emu Edition|Pokémon Crystal Version (Emu Edition)\t=c\n\
+             10\tSuper Mario Bros. 2\t=a\t\t=b\n11\tThe Lost Levels|Super Mario Bros. 2\t=c\t\t=d\n12\tSuper Mario Bros. -2\t=e\t\t=f\n\
+             13\tFootball|Football (Atari)\t=a\t\t=b\n14\tChallenge Football|Football (Telegames USA)\t=c\t\t=d\n\
+             15\tKing's Field (US)\t=a\t\t=b\n16\tKing's Field (JP)|King's Field\t=c\t\t=d\n\
+             17\tPunch-Out!! (1987)\t=a\t\t=b\n18\tPunch-Out!! (1990)\t=c\t\t=d\n\
+             19\tPokémon Ruby Version\t=a|=b|=c\t\t=d\n20\tPokémon: Ruby Version\t=e\n",
+        )]);
+        let is = |source: &str, prefs: &str| {
+            let prefs = [prefs.to_string()];
+            let game = l.find_media(source, &prefs).map(|g| g.id.as_str());
+            assert_eq!(l.find(source, &prefs).map(|g| g.id.as_str()), game, "{source}");
+            game
+        };
+        assert_eq!(is("Chrono Trigger (USA)", "USA"), Some("1"));
+        assert_eq!(is("Tetris (USA)", "USA"), Some("3"));
+        assert_eq!(is("Tetris (USA) (Tengen) (Unl)", "USA"), Some("4"));
+        assert_eq!(is("Star Wars (USA)", "USA"), Some("6"));
+        assert_eq!(is("Star Wars (Japan)", "USA"), Some("7"));
+        assert_eq!(is("Pokemon - Crystal Version (USA, Europe) (Rev A)", "USA"), Some("8"));
+        assert_eq!(is("Super Mario Bros. 2 (USA)", "USA"), Some("10"));
+        assert_eq!(is("Football", "USA"), Some("13"));
+        // without a region in the file's name, the preferred one
+        assert_eq!(is("King's Field (Japan)", "USA"), Some("16"));
+        assert_eq!(is("King's Field", "USA"), Some("15"));
+        assert_eq!(is("King's Field", "Japan"), Some("16"));
+        // many times the pictures: the known one; else no guess
+        assert_eq!(is("Pokemon - Ruby Version (USA, Europe)", "USA"), Some("19"));
+        assert_eq!(is("Punch-Out!! (USA)", "USA"), None);
     }
 
     #[test]
@@ -1273,6 +1499,83 @@ mod tests {
         assert!(results.iter().all(|r| *r == want));
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The games' cartridge photos: (id, platform, name, [(type, region, file)])
+    fn photos(games: &[(&str, &str, &str, &[(&str, &str, &str)])]) -> Vec<u8> {
+        let mut out = String::from("<LaunchBox>\n");
+        for (id, platform, name, pics) in games {
+            out += &format!("<Game>\n<DatabaseID>{id}</DatabaseID>\n<Platform>{platform}</Platform>\n<Name>{name}</Name>\n</Game>\n");
+            for (kind, region, file) in *pics {
+                out += &format!("<GameImage>\n<DatabaseID>{id}</DatabaseID>\n<Type>{kind}</Type>\n<Region>{region}</Region>\n<FileName>{file}</FileName>\n</GameImage>\n");
+            }
+        }
+        (out + "</LaunchBox>\n").into_bytes()
+    }
+
+    #[test]
+    fn photos_of_the_cartridge() {
+        const NES: &str = "Nintendo Entertainment System";
+        const FDS: &str = "Nintendo Famicom Disk System";
+        let data = photos(&[
+            // the remake after the photos; a disc is not a NES game's
+            ("1", NES, "Contra", &[
+                ("Fanart - Cart - Front", "", "remake.png"),
+                ("Cart - Front", "Japan", "famicom.png"),
+                ("Cart - Front", "Europe", "eu.png"),
+                ("Cart - Front", "North America", "us.png"),
+                ("Cart - Back", "", "back.png"),
+                ("Disc", "", "disc.png"),
+            ]),
+            // two games of one title: which one's photo?
+            ("2", NES, "Tetris", &[("Cart - Front", "", "tengen.png")]),
+            ("3", NES, "Tetris", &[("Box - Front", "", "tetris-box.png")]),
+            ("4", NES, "Gradius", &[("Cart - Front", "Japan", "gradius.png")]),
+            ("5", FDS, "Metroid", &[("Cart - Front", "Japan", "card.png"), ("Cart - Front", "Europe", "pak.png")]),
+            ("6", "Sony Playstation", "Rayman", &[("Disc", "Europe", "rayman.png"), ("Cart - Front", "", "x.png")]),
+            ("7", "SNK Neo Geo AES", "Metal Slug", &[("Box - Front", "", "slug-box.png")]),
+            ("8", "SNK Neo Geo MVS", "Metal Slug", &[("Cart - Front", "", "slug.png")]),
+            ("9", "Arcade", "Contra", &[("Cart - Front", "", "board.png"), ("Screenshot - Game Title", "", "title.png")]),
+        ]);
+        let cache = temp_dir("lb-photos");
+        let index = cache.join("launchbox").join("index");
+        let names = all_platform_names();
+        let platforms: HashSet<&str> = names.iter().map(String::as_str).collect();
+        build_index(Cursor::new(data), &platforms, &index, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+
+        let session = Session::new(cache.clone());
+        let urls = |folder: &str, name: &str, prefs: &[&str]| -> Vec<String> {
+            let prefs: Vec<String> = prefs.iter().map(|p| p.to_string()).collect();
+            session
+                .media_urls(folder, &[name.to_string()], &prefs)
+                .iter()
+                .map(|u| u.trim_start_matches("https://images.launchbox-app.com/").to_string())
+                .collect()
+        };
+        // the dump's region, then the preferred one, then any; no Famicom
+        // cartridge for the NES
+        assert_eq!(urls("nes", "Contra (USA)", &["Europe"]), ["us.png", "eu.png", "remake.png"]);
+        assert_eq!(urls("nes", "Contra", &["Europe"]), ["eu.png", "remake.png", "us.png"]);
+        assert!(urls("nes", "Tetris", &[]).is_empty());
+        assert!(urls("nes", "Gradius", &[]).is_empty());
+        // a disk card, not the cartridge the game was elsewhere
+        assert_eq!(urls("fds", "Metroid (Japan)", &[]), ["card.png"]);
+        assert_eq!(urls("psx", "Rayman (Europe)", &[]), ["rayman.png"]);
+        // listed for both Neo Geos, with a photo for the second only; its box
+        // is still found on the first
+        assert_eq!(urls("neogeo", "Metal Slug", &[]), ["slug.png"]);
+        let slug = ["Metal Slug".to_string()];
+        assert!(session.image_url_for("neogeo", &slug, Kind::Box, &[]).is_some_and(|u| u.ends_with("slug-box.png")));
+        // the arcade boards show the title screen
+        assert!(urls("mame", "Contra", &[]).is_empty());
+        // a game with a photo only has no box
+        assert!(session.image_url_for("nes", &["Contra".to_string()], Kind::Box, &[]).is_none());
+
+        // this version's index; one made before it had photos is not
+        assert!(has_photos(&cache));
+        std::fs::remove_file(index.join(LAYOUT)).unwrap();
+        assert!(!has_photos(&cache));
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

@@ -1538,7 +1538,7 @@ export class App {
     } else if (this.info && !this.info.hasDevKey) {
       h += U.textFit(40, y, 15, "accent", 560, "This build has no ScreenScraper developer key: only the free sources are used.");
     } else if (s && !s.sources.includes("ss")) {
-      h += U.textFit(40, y, 15, "black", 560, "ScreenScraper is off: no names or details, only box art from the free sources.");
+      h += U.textFit(40, y, 15, "black", 560, "ScreenScraper is off: no names or details, only pictures from the free sources.");
     } else if (s?.signedIn && this.account) {
       const a = this.account;
       const quota = a.maxRequestsPerDay ? `${num(a.requestsToday)} of ${num(a.maxRequestsPerDay)} requests today` : `${num(a.requestsToday)} requests today`;
@@ -1619,10 +1619,10 @@ export class App {
         const list = this.info?.sources ?? [];
         const noKey = !this.info?.hasDevKey;
         const info = [
-          "Tried in this order: the sticker comes from the first",
-          "source that has the game. Names and details come from",
-          "ScreenScraper only. LaunchBox and TheGamesDB download",
-          "their databases (about 110 and 40 MB) once a month.",
+          "Tried in this order. ScreenScraper and LaunchBox have the",
+          "cartridges' labels, the others box fronts. Names and",
+          "details come from ScreenScraper only. LaunchBox and",
+          "TheGamesDB download about 110 and 40 MB once a month.",
         ];
         p.sel = Math.min(p.sel, list.length - 1);
         const hgt = 70 + 22 * info.length + 34 * list.length;

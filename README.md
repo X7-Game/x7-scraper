@@ -1,9 +1,10 @@
 # X7 Game Scraper
 
 Cartridge and disc stickers for [X7 Game](https://github.com/MarsInsanity/X7Game)
-SD cards, from [ScreenScraper.fr](https://www.screenscraper.fr), with box art from
-libretro's thumbnails, the LaunchBox Games Database and TheGamesDB where
-ScreenScraper has none (the picture sources of
+SD cards, from [ScreenScraper.fr](https://www.screenscraper.fr). Where it has no
+label that fits, the app cuts one out of the LaunchBox Games Database's photos
+of the cartridges, or uses box art from libretro's thumbnails, LaunchBox and
+TheGamesDB (the picture sources of
 [MainUI](https://github.com/MarsInsanity/MainUI)).
 
 The X7 Game frontend shows each game as a 3D cartridge (or disc, card or
@@ -80,7 +81,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 - **Choose the match by hand:** search ScreenScraper by name and pick the
   right game. Use it when a game is not found, or when it found the wrong one.
 - **Use your own picture…:** choose a PNG, JPEG, WebP, GIF or BMP file and it
-  becomes the sticker, cropped to the label like a scraped one. You can also
+  becomes the sticker: its middle, in the shape of the label. You can also
   drag a picture file from your file manager and drop it on the cartridge in
   the middle of the game page.
 - **Remove the sticker.**
@@ -89,10 +90,10 @@ Press **X**, right-click, or click the game in the centre to open its options:
 
 | Setting | |
 |---|---|
-| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources, which have box fronts and arcade title screens only: **libretro thumbnails**, the **LaunchBox** Games Database and **TheGamesDB**. Each can be turned off. A free source is asked when ScreenScraper has no picture for the game, does not know it, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
-| Preferred region | Which region's label and name to use when ScreenScraper has several, and which region's box the free sources pick. The region in the file name, like `(Europe)`, comes first. |
+| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources: **libretro thumbnails** (box fronts), the **LaunchBox** Games Database (the label, from a photo of the cartridge or disc, and box fronts) and **TheGamesDB** (box fronts). libretro and LaunchBox have the arcade title screens too. Each can be turned off. A free source is asked when ScreenScraper has no picture that fits the cartridge, does not know the game, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
+| Preferred region | Which region's label and name to use when ScreenScraper has several, and which region's cartridge and box the free sources pick. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the cartridge or disc label, or the box front when there is no label. Neo Geo cartridges (`neogeo`) get their title screen when ScreenScraper has neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. The free sources have no labels: with *Label only* they are asked for the arcade title screens only. |
+| Stickers | *Label, then box front* (the default) uses the label of the cartridge or disc, or the box front when there is no label that fits. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. With *Label only* no box front is used: a game without a label gets no sticker. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -105,7 +106,7 @@ Everything goes into the folder of each system, `X7DATA/roms/<system>/`:
 
 | File | |
 |---|---|
-| `media/x7/<game>.x7l` | The sticker: an X7 Game label picture. The label is cropped to the shape of the system's label area and stored at 128 pixels on its long side, in RGB565. |
+| `media/x7/<game>.x7l` | The sticker: an X7 Game label picture, in the shape of the system's label area and 128 pixels on its long side, in RGB565. |
 | `gamelist.xml` | Each game's name and details. The app adds and updates entries, and leaves everything else as it was. |
 
 Before the app changes a `gamelist.xml`, it keeps a copy of it (the last
@@ -113,6 +114,23 @@ five) in `X7DATA/system/x7-scraper/backup/<system>/`. The copies are not next
 to the games, where the console would list them as games. A `gamelist.xml`
 that cannot be read is kept there too, and a new one is written. The app's
 temporary files start with a dot, so the console never shows them.
+
+### How a picture becomes a sticker
+
+The label area of each 3D cartridge has a shape of its own, and few pictures
+have that shape. The app looks for one that suits it:
+- **A label** is shown whole if it can be: it is squeezed a little (12 % at
+  most) before anything is cut off. When more than a third of it would be lost,
+  the app tries other regions and sources, then the box front. If none fits
+  well, it uses the one that loses the least.
+- **Parts the 3D cartridge has itself** are left out: the black GENESIS / MEGA
+  DRIVE band and the yellow 32X bar. On the long strip of a Master System
+  cartridge, the title stays whole.
+- **A photo from LaunchBox:** the app knows the make of the cartridge by its
+  outline, and cuts the label out of the photo. A photo of another kind of
+  cartridge (a Famicom one for the NES) or one taken at an angle is not used.
+- **A box front:** the part with the most to see is used, which is nearly
+  always the one with the title.
 
 ### How games are matched
 
@@ -135,8 +153,12 @@ thumbnail. Only when nothing identifies the dump is it matched by title, which
 must be the same once case, punctuation, accents and articles are ignored:
 *Super Mario Bros.* is never taken for *Super Mario Bros. 3*, and a beta, demo
 or hack box only for a beta, demo or hack. LaunchBox and TheGamesDB are matched
-by title the same way (TheGamesDB by a disc's serial first), and a title that
-two different games share is left alone.
+by title the same way (TheGamesDB by a disc's serial first). LaunchBox also has
+hacks, prototypes and other publishers' games under the titles of famous ones.
+The brackets in the file's name then decide (*Tetris (USA) (Tengen)* is not
+Nintendo's *Tetris*), its region, and how the title is spelled (*Chrono
+Trigger+* is a hack of *Chrono Trigger*). A title that still fits two different
+games is left alone.
 
 ### Systems
 
@@ -172,6 +194,9 @@ shows as it is, so the app leaves them alone.
   where they are Mega Drive and Pico ROMs. Anywhere else they are read-me files, and neither the
   console nor the app lists them. Older X7 Game builds hide every `.md`
   file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
+- LaunchBox and TheGamesDB come as whole databases (about 110 and 40 MB). They
+  are downloaded when you scrape a system, once a month at most. For a single
+  game, only LaunchBox's is, the first time the app needs a label from there.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
   and stops with a message when the day's quota runs out. The message says
   how many games and which systems it did not reach (the arcade systems are
