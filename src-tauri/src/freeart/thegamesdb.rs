@@ -1593,7 +1593,8 @@ impl Session {
 
     /// The image URL for a game: by disc serial first, else by title
     /// over `names_to_try` in order. Front boxes only, at "medium" size
-    /// (the stickers are tiny): [Kind::Title] is always None.
+    /// (the stickers are tiny): a screen ([Kind::Title], [Kind::Play]) is
+    /// always None.
     pub fn image_url_for(
         &self,
         folder: &str,
@@ -1602,7 +1603,7 @@ impl Session {
         kind: Kind,
         prefs: &[String],
     ) -> Option<String> {
-        if kind == Kind::Title {
+        if kind != Kind::Box {
             return None;
         }
         let lookup = self.lookup(folder)?;

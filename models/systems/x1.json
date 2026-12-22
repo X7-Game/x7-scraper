@@ -1,0 +1,19 @@
+{
+  "console": "../consoles/x1.obj",
+  "media": "../media/x1.obj",
+  "view": [24, 24],
+  "parts": {
+    "lever": {"hinge": {"pivot": [-8.7, 8.95, 4.75], "axis": [0, 0, 1], "angle": 90}},
+    "lid": {"hinge": {"pivot": [0, 5.3, 6.25], "axis": [1, 0, 0], "angle": 95}}
+  },
+  "path": [
+    {"pos": [-8.7, 8, 12.75], "rot": [-90, 180, 0]},
+    {"pos": [-8.7, 8, -9], "rot": [-90, 180, 0]}
+  ],
+  "steps": [
+    {"time": 0.3, "open": ["lid"]},
+    {"time": 0.9, "media": [0, 1]},
+    {"time": 0.25, "open": ["lever"]},
+    {"time": 0.3, "close": ["lid"]}
+  ]
+}

@@ -1,0 +1,43 @@
+# X7 Game model colours: every one an exact RGB565 colour
+newmtl c_086939
+Kd 0.031373 0.411765 0.223529
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_101010
+Kd 0.062745 0.062745 0.062745
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_18AE63
+Kd 0.094118 0.682353 0.388235
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_313439
+Kd 0.192157 0.203922 0.223529
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_52515A
+Kd 0.321569 0.317647 0.352941
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_5AAAE7
+Kd 0.352941 0.666667 0.905882
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+
+newmtl c_63616B
+Kd 0.388235 0.380392 0.419608
+Ka 0 0 0
+Ks 0 0 0
+illum 1
+

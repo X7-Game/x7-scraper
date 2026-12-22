@@ -200,14 +200,33 @@ fn label_file(path: &str, folder: &str, key: &str) -> Result<PathBuf, String> {
     Ok(scan::label_path(&Path::new(path).join("roms").join(folder), key))
 }
 
-/// The game's label file as base64, or nothing when it has none.
+/// The game's label file as base64, or nothing when it has none. A PICO-8
+/// cart that is a picture and has no label file: that picture as a label,
+/// as the console shows it.
 #[tauri::command]
 fn read_label(path: String, folder: String, key: String) -> Result<Option<String>, String> {
     let p = label_file(&path, &folder, &key)?;
+    let b64 = |d: Vec<u8>| Some(base64::engine::general_purpose::STANDARD.encode(d));
     match std::fs::read(&p) {
-        Ok(d) if label::valid_bytes(&d) => Ok(Some(base64::engine::general_purpose::STANDARD.encode(d))),
-        _ => Ok(None),
+        Ok(d) if label::valid_bytes(&d) => Ok(b64(d)),
+        _ => Ok(own_picture(&path, &folder, &key).and_then(b64)),
     }
+}
+
+/// The picture a game file is of itself (a PICO-8 cart, name.p8.png), as a
+/// label file's bytes. None: it is no such file, or can't be read.
+fn own_picture(path: &str, folder: &str, key: &str) -> Option<Vec<u8>> {
+    let sys = systems::by_folder(folder).filter(|s| s.face == systems::Face::Own)?;
+    if !scan::p8_png(key) {
+        return None;
+    }
+    let file = Path::new(path).join("roms").join(folder).join(key);
+    // a cart is some tens of kilobytes
+    if !file.is_file() || std::fs::metadata(&file).ok()?.len() > 4 << 20 {
+        return None;
+    }
+    let (w, h, px) = label::convert(&std::fs::read(&file).ok()?, sys.aspect(), label::Fit::Crop).ok()?;
+    Some(label::encode(w, h, &px))
 }
 
 #[tauri::command]
@@ -235,7 +254,7 @@ fn make_custom_label(dest: &Path, sys: &systems::System, src: &Path) -> Result<V
         return Err("The picture is too big (more than 64 MB)".into());
     }
     let bytes = std::fs::read(src).map_err(|e| format!("The picture could not be read: {e}"))?;
-    let fit = if sys.board { label::Fit::Screen } else { label::Fit::Crop };
+    let fit = if sys.screen() { label::Fit::Screen } else { label::Fit::Crop };
     let (w, h, px) =
         label::convert(&bytes, sys.aspect(), fit).map_err(|_| "That file is not a picture the app can read".to_string())?;
     let data = label::encode(w, h, &px);
@@ -318,7 +337,10 @@ async fn search_games(state: State<'_, AppState>, folder: String, text: String) 
     let client = state.client(None)?;
     let s = state.settings();
     let order = regions::order(&[], &s.region);
-    let list = client.search(sys.ss_ids[0], text.trim()).await.map_err(|e| e.to_string())?;
+    let Some(&id) = sys.ss_ids.first() else {
+        return Err(format!("ScreenScraper does not have {}", sys.name));
+    };
+    let list = client.search(id, text.trim()).await.map_err(|e| e.to_string())?;
     Ok(list
         .iter()
         .map(|j| SearchHit {

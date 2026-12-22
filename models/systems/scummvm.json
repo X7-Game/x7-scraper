@@ -1,0 +1,18 @@
+{
+  "console": "../consoles/scummvm.obj",
+  "media": "../media/scummvm.obj",
+  "view": [20, 24],
+  "parts": {
+    "tray": {"slide": [0, 0, 13.6]}
+  },
+  "path": [
+    {"pos": [12.4, 19.95, 22.6], "rot": [-90, 0, 0]},
+    {"pos": [12.4, 6.92, 22.6], "rot": [-90, 0, 0]},
+    {"pos": [12.4, 6.92, 9], "rot": [-90, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.5, "open": ["tray"]},
+    {"time": 0.6, "media": [0, 1]},
+    {"time": 0.5, "close": ["tray"], "media": [1, 2]}
+  ]
+}

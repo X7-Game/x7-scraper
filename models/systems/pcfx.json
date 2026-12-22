@@ -1,0 +1,17 @@
+{
+  "console": "../consoles/pcfx.obj",
+  "media": "../media/pcfx.obj",
+  "view": [28, 34],
+  "parts": {
+    "lid": {"hinge": {"pivot": [0, 24.52, -3.8], "axis": [1, 0, 0], "angle": -96}}
+  },
+  "path": [
+    {"pos": [0, 38.8, 8.7], "rot": [-90, 0, 0]},
+    {"pos": [0, 21.24, 8.7], "rot": [-90, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.35, "open": ["lid"]},
+    {"time": 0.7, "media": [0, 1]},
+    {"time": 0.35, "close": ["lid"]}
+  ]
+}

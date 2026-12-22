@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/vic20.obj",
+  "media": "../media/vic20.obj",
+  "view": [60, 34],
+  "parts": {
+    "switch": {"slide": [0, 0.6, 0]}
+  },
+  "path": [
+    {"pos": [11.4, 1.23, -22.1], "rot": [-90, 0, 0]},
+    {"pos": [11.4, 1.23, -8.6], "rot": [-90, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]},
+    {"time": 0.25, "open": ["switch"]}
+  ]
+}

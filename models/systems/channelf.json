@@ -1,0 +1,13 @@
+{
+  "console": "../consoles/channelf.obj",
+  "media": "../media/channelf.obj",
+  "view": [22, 36],
+  "parts": {},
+  "path": [
+    {"pos": [7.4, 5.88, 23.1], "rot": [-90, 0, 0]},
+    {"pos": [7.4, 5.88, 8.6], "rot": [-90, 0, 0]}
+  ],
+  "steps": [
+    {"time": 1.0, "media": [0, 1]}
+  ]
+}

@@ -21,8 +21,9 @@ use super::{boxart_match, Kind};
 
 use crate::freeart::romident;
 
-/// A DAT in libretro-database/metadat/<dir>/<dat>.dat and the thumbnail set
-/// its canonical names are filed under.
+/// A DAT in libretro-database/metadat/<dir>/<dat>.dat (dir "dat": the ones
+/// libretro keeps itself, libretro-database/dat/<dat>.dat) and the
+/// thumbnail set its canonical names are filed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Source {
     pub dir: &'static str,
@@ -37,6 +38,15 @@ pub const MAME: Source = Source { dir: "mame", dat: "MAME", thumbs: "MAME" };
 
 fn src(dir: &'static str, dat: &'static str) -> Source {
     Source { dir, dat, thumbs: dat }
+}
+
+/// The `dir` of a DAT libretro keeps itself: libretro-database/dat.
+const OWN: &str = "dat";
+
+/// Where a source's DAT is.
+pub fn dat_url(src: &Source) -> String {
+    let dir = if src.dir == OWN { OWN.to_string() } else { format!("metadat/{}", src.dir) };
+    format!("https://raw.githubusercontent.com/libretro/libretro-database/master/{dir}/{}.dat", enc(src.dat))
 }
 
 /// The one DAT + thumbnail set of an X7 folder, mirroring MainUI's SYSTEMS.
@@ -79,6 +89,29 @@ fn system_source(folder: &str) -> Option<Source> {
         // server itself has no copy, so index() uses the GitHub tree API).
         "amstradcpc" => src("tosec", "Amstrad - CPC"),
         "psx" => src("redump", "Sony - PlayStation"),
+        // The systems to come. Each DAT and each libretro-thumbnails
+        // repository was looked up (December 2026); PICO-8, CHIP-8 and
+        // Java ME have a DAT but no thumbnails, OpenBOR, PocketStation and
+        // VaporSpec neither.
+        "supergrafx" => src("no-intro", "NEC - PC Engine SuperGrafx"),
+        "pcfx" => src("redump", "NEC - PC-FX"),
+        "channelf" => src("no-intro", "Fairchild - Channel F"),
+        "supervision" => src("no-intro", "Watara - Supervision"),
+        "gw" => src(OWN, "Handheld Electronic Game"),
+        "arduboy" => src("no-intro", "Arduboy Inc - Arduboy"),
+        "c64" => src("no-intro", "Commodore - 64"),
+        "vic20" => src("no-intro", "Commodore - VIC-20"),
+        "amiga600" => src("no-intro", "Commodore - Amiga"),
+        "atari800" => src("no-intro", "Atari - 8-bit Family"),
+        "atarist" => src("no-intro", "Atari - ST"),
+        "zx81" => src(OWN, "Sinclair - ZX 81"),
+        "thomson" => src("tosec", "Thomson - MOTO"),
+        "pc88" => src("tosec", "NEC - PC-88"),
+        "x1" => src("no-intro", "Sharp - X1"),
+        "dos" => src(OWN, "DOS"),
+        "scummvm" => src(OWN, "ScummVM"),
+        "tic80" => src(OWN, "TIC-80"),
+        "lowresnx" => src(OWN, "LowRes NX"),
         "neogeo" => FBNEO,
         "fbneo" => FBNEO,
         "mame" => MAME,
@@ -271,6 +304,7 @@ pub fn thumb_dir(kind: Kind) -> &'static str {
     match kind {
         Kind::Box => "Named_Boxarts",
         Kind::Title => "Named_Titles",
+        Kind::Play => "Named_Snaps",
     }
 }
 
@@ -388,10 +422,7 @@ impl Session {
     async fn load_dat(&self, src: &Source) -> Option<Arc<Dat>> {
         let key = format!("dat:{}", src.dat);
         let path = self.cache.join("libretro").join("dat").join(format!("{}.dat", src.dat));
-        let url = format!(
-            "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/{}/{}.dat",
-            src.dir, enc(src.dat)
-        );
+        let url = dat_url(src);
         let (exists, stale) = file_state(&path, DAT_MAX_AGE).await;
         let mut fresh = None;
         if !exists || stale {
@@ -744,6 +775,20 @@ mod tests {
         assert_eq!(u[0], "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%20Entertainment%20System/Named_Boxarts/Super%20Mario%20Bros.%20%28World%29.png");
         assert_eq!(u[1], "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_Entertainment_System/HEAD/Named_Boxarts/Super%20Mario%20Bros.%20%28World%29.png");
         assert!(thumb_urls("MAME", Kind::Title, "sf2")[0].contains("/Named_Titles/sf2.png"));
+        assert!(thumb_urls("TIC-80", Kind::Play, "8 Bit Panda")[0].ends_with("/TIC-80/Named_Snaps/8%20Bit%20Panda.png"));
+        // a DAT of libretro's own is not under metadat
+        assert_eq!(
+            dat_url(&sources("nes")[0]),
+            "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Nintendo%20Entertainment%20System.dat"
+        );
+        assert_eq!(
+            dat_url(&sources("lowresnx")[0]),
+            "https://raw.githubusercontent.com/libretro/libretro-database/master/dat/LowRes%20NX.dat"
+        );
+        assert_eq!(sources("thomson")[0].dir, "tosec");
+        for none in ["pico8", "chip8", "j2me", "openbor", "pocketstation", "vaporspec"] {
+            assert!(sources(none).is_empty(), "{none}");
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ use crate::regions;
 use crate::scan::{self, Game};
 use crate::settings::Settings;
 use crate::ss::{self, Client, SsError};
-use crate::systems::{self, System};
+use crate::systems::{self, Face, System};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +79,8 @@ pub struct Finished {
     pub no_picture: usize,
     pub not_found: usize,
     pub errors: usize,
+    /// the games that are their own picture (PICO-8 carts): no sticker made
+    pub own: usize,
     pub skipped: usize,
     pub total: usize,
     pub cancelled: bool,
@@ -101,6 +103,9 @@ enum Outcome {
     /// found by name, the source id
     Sticker(Option<GameMeta>, Vec<u8>, bool, &'static str),
     NoPicture(GameMeta, bool),
+    /// the game file is its own picture (a PICO-8 cart): no sticker is
+    /// made, a label file would only hide it. The details, if any
+    Own(Option<GameMeta>, bool),
     NotFound,
     Error(String),
 }
@@ -168,8 +173,10 @@ enum Want {
     /// the front of the box
     Box,
     /// the title screen: the arcade games' sticker (arcade boards have no
-    /// label or box)
+    /// label or box), and that of the systems whose sticker is a screen
     Title,
+    /// a picture of the game being played, for want of a title screen
+    Play,
 }
 
 /// How many pictures of a label a source is asked for, in the hope of one
@@ -178,22 +185,48 @@ const TRIES: usize = 3;
 
 /// the kinds of picture to look for, in order, for the sticker setting
 fn wants(setting: &str, sys: &System) -> Vec<Want> {
-    // the arcade boards (mame, fbneo): always the title screen. For an
-    // arcade game, ScreenScraper's "label" and "box" are photos of the
-    // cabinet or flyers. The neogeo folder's cartridges keep the AES
-    // label and box, then the title screen.
-    if sys.board {
-        return vec![Want::Title];
+    match sys.face {
+        // the arcade boards (mame, fbneo, openbor): always the title
+        // screen. For an arcade game, ScreenScraper's "label" and "box" are
+        // photos of the cabinet or flyers.
+        Face::Board => return vec![Want::Title],
+        // the sticker is a screen (a Game & Watch's LCD, a TIC-80
+        // cartridge's label in the shape of its screen): what the game
+        // shows, and the box only for want of that
+        Face::Screen => {
+            let mut v = vec![Want::Title, Want::Play];
+            if setting != "label" {
+                v.push(Want::Box);
+            }
+            return v;
+        }
+        Face::Label | Face::Computer | Face::Own => {}
     }
     let mut v = match setting {
         "label" => vec![Want::Label],
         "box-label" => vec![Want::Box, Want::Label],
         _ => vec![Want::Label, Want::Box],
     };
-    if sys.arcade {
+    // for want of both, the title screen: the neogeo folder's cartridges
+    // (the AES label and box first), and the computers' cartridges, disks
+    // and cassettes, whose games often came in no box the sources have
+    if sys.arcade || sys.face == Face::Computer {
         v.push(Want::Title);
     }
     v
+}
+
+/// How a picture of that kind goes on the system's medium.
+fn shows_as(want: Want, sys: &System) -> Shows {
+    match want {
+        Want::Label => Shows::Label,
+        Want::Box => Shows::Box,
+        // on a label that is no screen (a disk's, a cassette's) a screen is
+        // cut to it like a box front, to where the title is, not shown
+        // whole between black bars
+        Want::Title | Want::Play if sys.face == Face::Computer => Shows::Box,
+        Want::Title | Want::Play => Shows::Screen,
+    }
 }
 
 /// ScreenScraper's pictures of the game, the ones to try first at the front
@@ -202,6 +235,7 @@ fn ss_pictures(j: &Value, want: Want, sys: &System, order: &[String]) -> Vec<Str
         Want::Label => "support-texture",
         Want::Box => "box-2D",
         Want::Title => "sstitle",
+        Want::Play => "ss",
     };
     let mut order = order.to_vec();
     if want == Want::Label && sys.folder == "nes" {
@@ -243,6 +277,9 @@ fn search_name(g: &Game) -> String {
 fn file_stem(g: &Game) -> String {
     if g.sub_folder {
         return g.key.clone();
+    }
+    if scan::p8_png(&g.key) {
+        return g.key[..g.key.len() - 7].to_string();
     }
     match g.key.rfind('.') {
         Some(i) if i > 0 => g.key[..i].to_string(),
@@ -367,13 +404,15 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         return Ok(Outcome::Error("A match picked by hand needs ScreenScraper, which is not used now".into()));
     }
 
-    // 1. ScreenScraper: the game and its details
+    // 1. ScreenScraper: the game and its details (it does not have every
+    // system)
     let mut meta: Option<GameMeta> = None;
     let mut found: Option<Value> = None;
     let mut by_name = false;
     let mut err: Option<String> = None;
     let mut crc: Option<String> = None;
-    if let Some(client) = ctx.ss() {
+    let has_ss = !sys.ss_ids.is_empty();
+    if let Some(client) = ctx.ss().filter(|_| has_ss) {
         let rom = if ctx.game_id.is_some() {
             None
         } else {
@@ -397,9 +436,21 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
             Ok(Err(e)) => err = Some(e),
             Err(why) => ctx.ss_refused(why)?,
         }
-    } else if ctx.client.is_some() && ctx.settings.sources.iter().any(|s| s == "ss") && !ctx.free.supports(&t.folder) {
+    } else if has_ss
+        && ctx.client.is_some()
+        && ctx.settings.sources.iter().any(|s| s == "ss")
+        && !ctx.free.supports(&t.folder)
+    {
         // only ScreenScraper covers this system, and it was left out
         return Ok(Outcome::Error("ScreenScraper was left out of this scrape".into()));
+    }
+
+    // a cart that is its own picture gets none
+    if t.game.own_picture {
+        return Ok(match err {
+            Some(e) if meta.is_none() => Outcome::Error(e),
+            _ => Outcome::Own(meta, by_name),
+        });
     }
 
     // 2. the picture. The free sources are left out for a match the user
@@ -414,11 +465,7 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         if want == Want::Title && pick.0.is_some() {
             break;
         }
-        let shows = match want {
-            Want::Label => Shows::Label,
-            Want::Box => Shows::Box,
-            Want::Title => Shows::Screen,
-        };
+        let shows = shows_as(want, sys);
         let mut enough = false;
         if let (Some(client), Some(j)) = (ctx.ss(), &found) {
             for url in ss_pictures(j, want, sys, &order).iter().take(TRIES) {
@@ -466,9 +513,15 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
                         }
                     }
                 }
-                Want::Title if !sys.board => {}
-                Want::Box | Want::Title => {
-                    let kind = if want == Want::Box { Kind::Box } else { Kind::Title };
+                // a cartridge system's title screen (neogeo) is
+                // ScreenScraper's only: the free sources keep none for it
+                Want::Title | Want::Play if sys.face == Face::Label || sys.face == Face::Own => {}
+                Want::Box | Want::Title | Want::Play => {
+                    let kind = match want {
+                        Want::Box => Kind::Box,
+                        Want::Title => Kind::Title,
+                        _ => Kind::Play,
+                    };
                     match ctx.free.find(&t.folder, &path, &stem, kind, &prefs, crc.as_deref()).await {
                         Ok(Some(art)) => {
                             if let Some(s) = make(art.bytes, sys, shows).await {
@@ -559,6 +612,10 @@ async fn worker(ctx: Arc<Ctx>) {
                 ctx.result.lock().unwrap().no_picture += 1;
                 ("nopicture", None, Some("Found, but no source has a picture for the sticker".to_string()), None, Some(m), bn)
             }
+            Outcome::Own(m, bn) => {
+                ctx.result.lock().unwrap().own += 1;
+                ("own", None, None, None, m, bn)
+            }
             Outcome::NotFound => {
                 ctx.result.lock().unwrap().not_found += 1;
                 ("notfound", None, None, None, None, false)
@@ -603,8 +660,9 @@ async fn worker(ctx: Arc<Ctx>) {
     }
 }
 
-/// The games a request covers.
-fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize) {
+/// The games a request covers, and of the games it leaves out how many have
+/// a sticker already and how many are their own picture.
+fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize, usize) {
     let folders: Vec<String> = if req.folders.is_empty() {
         systems::SYSTEMS.iter().map(|s| s.folder.to_string()).collect()
     } else {
@@ -612,6 +670,7 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize) {
     };
     let mut out = Vec::new();
     let mut skipped = 0;
+    let mut own = 0;
     for f in folders {
         if systems::by_folder(&f).is_none() {
             continue;
@@ -626,6 +685,11 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize) {
                     continue;
                 }
             }
+            // a cart that is its own picture misses none
+            if req.missing_only && g.own_picture {
+                own += 1;
+                continue;
+            }
             if req.missing_only && g.has_label {
                 skipped += 1;
                 continue;
@@ -633,7 +697,7 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize) {
             out.push(Task { folder: f.clone(), game: g });
         }
     }
-    (out, skipped)
+    (out, skipped, own)
 }
 
 fn finish(app: &AppHandle, fin: Finished) {
@@ -651,14 +715,14 @@ pub async fn run(
 ) {
     let card2 = card.clone();
     let req2 = req.clone();
-    let (list, skipped) = tokio::task::spawn_blocking(move || tasks(&card2, &req2))
+    let (list, skipped, own) = tokio::task::spawn_blocking(move || tasks(&card2, &req2))
         .await
         .unwrap_or_default();
     let total = list.len();
     let _ = app.emit("scrape-started", serde_json::json!({ "total": total }));
-    let mut fin = Finished { skipped, total, ..Default::default() };
+    let mut fin = Finished { skipped, own, total, ..Default::default() };
     if total == 0 {
-        fin.message = Some(if skipped > 0 {
+        fin.message = Some(if skipped + own > 0 {
             "Every game already has a sticker".into()
         } else {
             "No games to scrape".into()
@@ -828,6 +892,63 @@ mod tests {
         assert_eq!(wants("box-label", sys("neogeo")), [Box, Label, Title]);
         // "Label only": no box fronts from anywhere
         assert_eq!(wants("label", sys("neogeo")), [Label, Title]);
+        // OpenBOR's games go on the arcade board: the title screen only
+        assert_eq!(wants("box-label", sys("openbor")), [Title]);
+        // a screen for a sticker: what the game shows, the box last
+        for screen in ["gw", "arduboy", "pocketstation", "j2me", "tic80", "lowresnx", "chip8", "vaporspec"] {
+            assert_eq!(wants("label-box", sys(screen)), [Title, Play, Box], "{screen}");
+            assert_eq!(wants("box-label", sys(screen)), [Title, Play, Box], "{screen}");
+            assert_eq!(wants("label", sys(screen)), [Title, Play], "{screen}");
+            assert_eq!(shows_as(Title, sys(screen)), Shows::Screen);
+            assert_eq!(shows_as(Play, sys(screen)), Shows::Screen);
+        }
+        // a computer's disk or cassette: its label, its box, and the title
+        // screen for want of both, cut to the label
+        for computer in ["c64", "vic20", "amiga600", "atari800", "atarist", "zx81", "thomson", "pc88", "x1", "dos", "scummvm"] {
+            assert_eq!(wants("label-box", sys(computer)), [Label, Box, Title], "{computer}");
+            assert_eq!(wants("label", sys(computer)), [Label, Title], "{computer}");
+            assert_eq!(shows_as(Title, sys(computer)), Shows::Box);
+            assert_eq!(shows_as(Label, sys(computer)), Shows::Label);
+        }
+        // the new cartridge and disc systems: as every console's
+        for label in ["supergrafx", "pcfx", "channelf", "supervision", "pico8"] {
+            assert_eq!(wants("label-box", sys(label)), [Label, Box], "{label}");
+        }
+        // the title screen of an arcade game stays whole
+        assert_eq!(shows_as(Title, sys("neogeo")), Shows::Screen);
+        assert_eq!(shows_as(Title, sys("mame")), Shows::Screen);
+        assert_eq!(shows_as(Box, sys("gw")), Shows::Box);
+    }
+
+    #[test]
+    fn what_a_scrape_leaves_out() {
+        use std::fs;
+        let card = std::env::temp_dir().join(format!("x7tasks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&card);
+        let roms = card.join("roms");
+        for sys in ["pico8", "nes"] {
+            fs::create_dir_all(roms.join(sys).join("media/x7")).unwrap();
+        }
+        fs::write(roms.join("pico8/celeste.p8.png"), "x").unwrap();
+        fs::write(roms.join("pico8/Jelpi (demo).p8"), "x").unwrap();
+        fs::write(roms.join("nes/Has one.nes"), "x").unwrap();
+        fs::write(roms.join("nes/Has none.nes"), "x").unwrap();
+        // a sticker of one pixel
+        let mut sticker = b"X7L1".to_vec();
+        sticker.extend([1, 0, 1, 0, 0, 0]);
+        fs::write(scan::label_path(&roms.join("nes"), "Has one.nes"), sticker).unwrap();
+        let req = |missing_only| ScrapeRequest { folders: vec![], keys: None, missing_only, game_id: None };
+        let keys = |t: &[Task]| t.iter().map(|t| format!("{}/{}", t.folder, t.game.key)).collect::<Vec<_>>();
+        // the missing stickers only: the game that has one is left out, and
+        // so is the cart that is its own picture, counted apart
+        let (list, skipped, own) = tasks(&card, &req(true));
+        assert_eq!(keys(&list), ["nes/Has none.nes", "pico8/Jelpi (demo).p8"]);
+        assert_eq!((skipped, own), (1, 1));
+        // every game: the cart too, for its name and details
+        let (list, skipped, own) = tasks(&card, &req(false));
+        assert_eq!(list.len(), 4);
+        assert_eq!((skipped, own), (0, 0));
+        let _ = fs::remove_dir_all(&card);
     }
 
     #[test]
@@ -867,10 +988,13 @@ mod tests {
             file_name_title: String::new(),
             size: 0,
             has_label: false,
+            own_picture: false,
             sub_folder: sub,
         };
         assert_eq!(file_stem(&g("Tetris (World).gb", false)), "Tetris (World)");
         assert_eq!(file_stem(&g("Final Fantasy VII (USA)", true)), "Final Fantasy VII (USA)");
         assert_eq!(file_stem(&g("sf2.zip", false)), "sf2");
+        assert_eq!(file_stem(&g("celeste.p8.png", false)), "celeste");
+        assert_eq!(file_stem(&g("celeste.p8", false)), "celeste");
     }
 }

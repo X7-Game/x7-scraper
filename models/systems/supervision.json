@@ -1,0 +1,13 @@
+{
+  "console": "../consoles/supervision.obj",
+  "media": "../media/supervision.obj",
+  "view": [-148, 12],
+  "parts": {},
+  "path": [
+    {"pos": [0, 11.969, -8.123], "rot": [24, 180, 0]},
+    {"pos": [0, 5.163, -5.093], "rot": [24, 180, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/tic80.obj",
+  "media": "../media/tic80.obj",
+  "view": [22, 20],
+  "parts": {
+    "light": {"slide": [0, 0, 0.14]}
+  },
+  "path": [
+    {"pos": [0, 24, -5.6], "rot": [0, 0, 0]},
+    {"pos": [0, 14.35, -5.6], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]},
+    {"time": 0.2, "open": ["light"]}
+  ]
+}

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pictures from the sources that need no account, the ones MainUI uses
 //! besides ScreenScraper (MainUI app/.../scraper/FreeArt.kt): box fronts,
-//! title screens for the arcade boards and, from LaunchBox, photos of the
-//! cartridges and discs:
+//! title screens and pictures of the game being played for the systems
+//! whose sticker is a screen (the arcade boards, a Game & Watch's LCD) and,
+//! from LaunchBox, photos of the cartridges, disks and discs:
 //!
 //! - libretro thumbnails: the dump identified exactly through
 //!   libretro-database's DATs (CRC, serial or dump name -> the canonical
@@ -37,8 +38,11 @@ use net::Net;
 pub enum Kind {
     /// the front of the box (cartridge and disc systems)
     Box,
-    /// the title screen (the arcade boards: fbneo, mame)
+    /// the title screen (the arcade boards, and the other systems whose
+    /// sticker is a screen)
     Title,
+    /// a picture of the game being played, for want of a title screen
+    Play,
 }
 
 /// Every picture source, in the order they are tried: (settings id,

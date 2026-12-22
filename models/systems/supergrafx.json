@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/supergrafx.obj",
+  "media": "../media/supergrafx.obj",
+  "view": [22, 40],
+  "parts": {
+    "switch": {"slide": [1.05, 0, 0]}
+  },
+  "path": [
+    {"pos": [0, 6.228, -9.179], "rot": [-79.23, 0, 0]},
+    {"pos": [0, 3.705, 4.084], "rot": [-79.23, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]},
+    {"time": 0.3, "open": ["switch"]}
+  ]
+}

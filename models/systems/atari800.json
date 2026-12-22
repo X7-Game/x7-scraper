@@ -1,0 +1,17 @@
+{
+  "console": "../consoles/atari800.obj",
+  "media": "../media/atari800.obj",
+  "view": [24, 38],
+  "parts": {
+    "door": {"hinge": {"pivot": [0, 15.2, -4.0], "axis": [1, 0, 0], "angle": -118}}
+  },
+  "path": [
+    {"pos": [-8.2, 26, -2.2], "rot": [0, 0, 0]},
+    {"pos": [-8.2, 6.4, -2.2], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.35, "open": ["door"]},
+    {"time": 0.7, "media": [0, 1]},
+    {"time": 0.35, "close": ["door"]}
+  ]
+}

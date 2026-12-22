@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::scan;
-use crate::systems::SYSTEMS;
+use crate::systems::{LISTED, SYSTEMS};
 
 pub const DATA_LABEL: &str = "X7DATA";
 
@@ -36,7 +36,13 @@ pub struct SystemView {
     pub name: String,
     pub model: String,
     pub games: usize,
+    /// the games with a picture on the cartridge: a sticker, or a game
+    /// file that is its own (a PICO-8 cart)
     pub labels: usize,
+    /// X7 Game lists the system today (the others come with its next
+    /// update: their games are on the card, the console does not show them
+    /// yet)
+    pub listed: bool,
 }
 
 fn display_label(name: &str, mount: &Path) -> String {
@@ -144,7 +150,8 @@ pub fn systems(root: &Path) -> Vec<SystemView> {
     let roms = root.join("roms");
     SYSTEMS
         .iter()
-        .filter_map(|s| {
+        .enumerate()
+        .filter_map(|(i, s)| {
             let dir = roms.join(s.folder);
             if !dir.is_dir() {
                 return None;
@@ -156,6 +163,7 @@ pub fn systems(root: &Path) -> Vec<SystemView> {
                 model: s.model.into(),
                 games,
                 labels,
+                listed: i < LISTED,
             })
         })
         .collect()

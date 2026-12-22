@@ -1,0 +1,17 @@
+{
+  "console": "../consoles/j2me.obj",
+  "media": "../media/j2me.obj",
+  "view": [-40, 14],
+  "parts": {
+    "flap": {"hinge": {"pivot": [-2.32, 5.6, -0.12], "axis": [0, 1, 0], "angle": -110}}
+  },
+  "path": [
+    {"pos": [-3.9, 5.6, 0.2], "rot": [0, 0, 90]},
+    {"pos": [0.88, 5.6, 0.2], "rot": [0, 0, 90]}
+  ],
+  "steps": [
+    {"time": 0.25, "open": ["flap"]},
+    {"time": 0.8, "media": [0, 1]},
+    {"time": 0.25, "close": ["flap"]}
+  ]
+}

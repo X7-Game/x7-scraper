@@ -1,0 +1,13 @@
+{
+  "console": "../consoles/arduboy.obj",
+  "media": "../media/arduboy.obj",
+  "view": [22, 16],
+  "parts": {},
+  "path": [
+    {"pos": [0, 15.56, -0.025], "rot": [0, 0, 0]},
+    {"pos": [0, 8.8, -0.025], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]}
+  ]
+}

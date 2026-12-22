@@ -63,7 +63,10 @@ export interface SystemView {
   name: string;
   model: string;
   games: number;
+  /** the games with a picture on the cartridge (a sticker, or a cart that is its own) */
   labels: number;
+  /** X7 Game lists the system today; the others come with its next update */
+  listed: boolean;
 }
 
 export interface CardView {
@@ -79,6 +82,8 @@ export interface Game {
   size: number;
   hasLabel: boolean;
   subFolder: boolean;
+  /** a PICO-8 cart stored as a picture: the console shows the file itself */
+  ownPicture: boolean;
 }
 
 export interface SearchHit {
@@ -101,7 +106,7 @@ export interface Progress {
   folder: string;
   key: string;
   name: string;
-  status: "sticker" | "nopicture" | "notfound" | "error";
+  status: "sticker" | "nopicture" | "notfound" | "error" | "own";
   /** the source of the sticker (its name) */
   source: string | null;
   byName: boolean;
@@ -114,6 +119,8 @@ export interface Finished {
   noPicture: number;
   notFound: number;
   errors: number;
+  /** PICO-8 carts that are their own picture: no sticker made */
+  own: number;
   skipped: number;
   total: number;
   cancelled: boolean;

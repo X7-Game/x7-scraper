@@ -450,6 +450,7 @@ export class App {
       sticker: p.byName ? `${from} (found by name: check it)` : from,
       nopicture: "Found, but no source has a picture",
       notfound: "Not found in the picture sources",
+      own: "The cart is its own picture",
       error: p.message ?? "Error",
     };
     this.lastStatus.set(id, status[p.status]);
@@ -459,10 +460,10 @@ export class App {
       const g = this.games[i];
       if (g) {
         if (p.status === "sticker") {
-          if (!g.hasLabel && sys) sys.labels++;
+          if (!g.hasLabel && !g.ownPicture && sys) sys.labels++;
           g.hasLabel = true;
         }
-        if ((p.status === "sticker" || p.status === "nopicture") && (this.settings?.replaceNames || g.name === g.fileNameTitle))
+        if ((p.status === "sticker" || p.status === "nopicture" || p.status === "own") && (this.settings?.replaceNames || g.name === g.fileNameTitle))
           g.name = p.name;
         // follow the scrape while the user leaves the carousel alone
         if (this.g === "game" && !this.panel && performance.now() - this.lastInput > 3000 && this.job.total > 1) {
@@ -490,6 +491,7 @@ export class App {
       lines.push(`${num(f.found)} sticker${f.found === 1 ? "" : "s"} made${by}`);
     }
     if (f.noPicture) lines.push(`${num(f.noPicture)} found without a picture`);
+    if (f.own) lines.push(`${num(f.own)} PICO-8 cart${f.own === 1 ? " is its" : "s are their"} own picture: no sticker needed`);
     if (f.notFound) lines.push(`${num(f.notFound)} not found in the picture sources`);
     if (f.errors) lines.push(`${num(f.errors)} could not be scraped (see the game for why)`);
     if (f.skipped) lines.push(`${num(f.skipped)} skipped: they have a sticker already`);
@@ -849,7 +851,7 @@ export class App {
     const folder = this.gamesFolder;
     try {
       const b64 = await api.setCustomLabel(this.card.card.path, folder, g.key, file);
-      if (!g.hasLabel) {
+      if (!g.hasLabel && !g.ownPicture) {
         const s = this.systems.find((x) => x.folder === folder);
         if (s) s.labels++;
       }
@@ -894,7 +896,7 @@ export class App {
     if (!g || !this.card) return;
     try {
       await api.removeLabel(this.card.card.path, this.gamesFolder, g.key);
-      if (g.hasLabel) {
+      if (g.hasLabel && !g.ownPicture) {
         const s = this.systems.find((x) => x.folder === this.gamesFolder);
         if (s) s.labels = Math.max(0, s.labels - 1);
       }
@@ -1310,7 +1312,7 @@ export class App {
       .sort((a, b) => Math.abs(a.o) - Math.abs(b.o));
     return near.map(({ g, o }) => {
       const [x, y, scale] = gameSlot(o);
-      const tex = this.labels.get(this.card!.card.path, s.folder, g.key, g.hasLabel) ?? this.labels.fallback(m.media.aspect);
+      const tex = this.labels.get(this.card!.card.path, s.folder, g.key, g.hasLabel || g.ownPicture) ?? this.labels.fallback(m.media.aspect);
       const it: Item = { mesh: m.media, cam, x, y: y + yoff, scale, tilt: [0, 0, 0], tex };
       if (this.g === "game") this.bob(it, o);
       return it;
@@ -1397,11 +1399,20 @@ export class App {
         const games = s.games === 1 ? "1 Game" : `${num(s.games)} Games`;
         h += U.textCenter(320, 393, 15, "black", `${games}  ·  ${num(s.labels)} with stickers`);
       }
-      // one ring per system, the current one filled (a click goes there)
+      // one ring per system, the current one filled (a click goes there).
+      // The row ends before the hints: on a card with many systems the
+      // rings come closer together and smaller, down to dots
+      const idle: [string, string][] = [["START", "SCRAPE"], ["X", "OPTIONS"], ["A", "OPEN"]];
+      const busy: [string, string][] = [["Y", "STOP"], ["X", "OPTIONS"], ["A", "OPEN"]];
+      const room = 630 - Math.max(U.hintsWidth(idle), U.hintsWidth(busy)) - 22 - 15;
+      const count = this.systems.length;
+      const step = count > 1 ? Math.min(12, room / (count - 1)) : 12;
+      const r = Math.min(4.5, step * 0.375);
       this.systems.forEach((s, i) => {
-        const cx = 15 + 12 * i;
-        h += i === this.selSys ? U.circle(cx, 465, 4.5, U.C.black) : U.ring(cx, 465, 4.5, 1, U.C.black);
-        h += `<div class="hit" data-act="sys:${i}" title="${U.esc(s.name)}" style="left:${cx - 6}px;top:453px;width:12px;height:24px"></div>`;
+        const cx = 15 + step * i;
+        if (i === this.selSys) h += U.circle(cx, 465, Math.max(r, 3.5), U.C.black);
+        else h += r >= 3 ? U.ring(cx, 465, r, 1, U.C.black) : U.circle(cx, 465, r, U.C.lgrey);
+        h += `<div class="hit" data-act="sys:${i}" title="${U.esc(s.name)}" style="left:${cx - step / 2}px;top:453px;width:${step}px;height:24px"></div>`;
       });
       h += `<div class="hit" data-act="slot:-1" style="left:0;top:60px;width:150px;height:290px"></div>`;
       h += `<div class="hit" data-act="slot:0" style="left:150px;top:60px;width:340px;height:290px"></div>`;
@@ -1410,15 +1421,13 @@ export class App {
         if (this.selSys > 0) h += U.arrow(30, 220, -1, "arrow:-1");
         if (this.selSys < this.systems.length - 1) h += U.arrow(610, 220, 1, "arrow:1");
       }
-      const hints: [string, string][] = running
-        ? [["Y", "STOP"], ["X", "OPTIONS"], ["A", "OPEN"]]
-        : [["START", "SCRAPE"], ["X", "OPTIONS"], ["A", "OPEN"]];
+      const hints = running ? busy : idle;
       return { body: h, hints: textvis ? hints : [] };
     }
     const g = this.games[this.selGame];
     if (g && textvis && !covered) {
       h += U.textCenter(320, 367, 20, "black", g.name);
-      const st = this.lastStatus.get(`${this.gamesFolder}/${g.key}`) ?? (g.hasLabel ? "" : "No sticker yet");
+      const st = this.lastStatus.get(`${this.gamesFolder}/${g.key}`) ?? (g.hasLabel || g.ownPicture ? "" : "No sticker yet");
       if (st) h += U.textCenter(320, 393, 15, "mgrey", st);
       h += U.text(10, 457, 12, "black", `${this.selGame + 1}/${this.games.length}`);
     }
@@ -1585,12 +1594,13 @@ export class App {
         if (p.home && s) {
           title = s.name;
           info.push(`${num(s.games)} game${s.games === 1 ? "" : "s"}, ${num(s.labels)} with stickers`);
+          if (!s.listed) info.push("Not on the console yet: X7 Game's next update adds this system");
         } else if (g) {
           title = g.name;
           info.push(`System: ${this.systems.find((x) => x.folder === this.gamesFolder)?.name ?? this.gamesFolder}`);
           info.push(`File: ${g.rel}`);
           info.push(`Size: ${bytes(g.size)}`);
-          info.push(`Sticker: ${g.hasLabel ? "yes" : "none yet"}`);
+          info.push(`Sticker: ${g.hasLabel ? "yes" : g.ownPicture ? "the cart's own picture" : "none yet"}`);
         }
         const rows = this.optionRows(p.home);
         p.sel = Math.min(p.sel, rows.length - 1);

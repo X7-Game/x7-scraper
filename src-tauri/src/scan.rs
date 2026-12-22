@@ -7,6 +7,10 @@
 //! - a file in roms/<system>/ is a game unless it is hidden (a dot name or
 //!   a save / text / picture extension), or a CD track (.bin, .img, ...)
 //!   while the folder holds a CD sheet (.cue, .m3u, .gdi, .ccd);
+//! - in roms/pico8 a name.p8.png is a game although it is a picture: a
+//!   PICO-8 cart is a picture of a cartridge with the game in it. The
+//!   console shows that picture on the cartridge, unless the game has a
+//!   label file, which goes first;
 //! - a sub-folder is one game; it starts its .m3u, .cue, .chd, .pbp or .iso,
 //!   else its first file that is not a track; `media/` is never a game;
 //! - the key (the label is media/x7/<key>.x7l) is the file name with its
@@ -35,6 +39,9 @@ pub struct Game {
     pub size: u64,
     pub has_label: bool,
     pub sub_folder: bool,
+    /// a PICO-8 cart stored as a picture: the console shows the file
+    /// itself on the cartridge, so it needs no sticker
+    pub own_picture: bool,
 }
 
 const HIDDEN_EXT: &[&str] = &[
@@ -70,23 +77,49 @@ fn save_like(name: &str) -> bool {
         && x[5..].bytes().all(|b| b.is_ascii_digit())
 }
 
-/// md_roms(): the system folders whose .md files are roms (picodrive runs
-/// them; Sega Pico games are .md too); everywhere else .md is Markdown, a
-/// read-me and never a game
-fn md_roms(sys_dir: &Path) -> bool {
-    sys_dir.file_name().is_some_and(|n| n == "megadrive" || n == "pico")
+/// What a system folder lists that others hide (md_roms()).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Roms {
+    /// nothing
+    Plain,
+    /// its .md files are roms (picodrive runs them; Sega Pico games are .md
+    /// too); everywhere else .md is Markdown, a read-me and never a game
+    Md,
+    /// its .p8.png files are PICO-8 carts; everywhere else a .png is a
+    /// picture
+    P8,
 }
 
-/// hidden(); md: the folder is the Mega Drive one (md_roms())
-pub fn hidden(name: &str, md: bool) -> bool {
+/// md_roms()
+fn md_roms(sys_dir: &Path) -> Roms {
+    match sys_dir.file_name().and_then(|n| n.to_str()) {
+        Some("megadrive" | "pico") => Roms::Md,
+        Some("pico8") => Roms::P8,
+        _ => Roms::Plain,
+    }
+}
+
+/// p8_png(): a PICO-8 cart stored as a picture, name.p8.png
+pub fn p8_png(name: &str) -> bool {
+    const END: &str = ".p8.png";
+    name.len() > END.len()
+        && name.is_char_boundary(name.len() - END.len())
+        && name[name.len() - END.len()..].eq_ignore_ascii_case(END)
+}
+
+/// hidden(); md: what the folder lists that others hide (md_roms())
+pub fn hidden(name: &str, md: Roms) -> bool {
     if name.starts_with('.') {
         return true;
     }
     let Some(x) = ext(name) else { return false };
+    if md == Roms::P8 && p8_png(name) {
+        return false;
+    }
     if HIDDEN_EXT.iter().any(|s| x.eq_ignore_ascii_case(s)) {
         return true;
     }
-    if !md && x.eq_ignore_ascii_case("md") {
+    if md != Roms::Md && x.eq_ignore_ascii_case("md") {
         return true;
     }
     save_like(name)
@@ -113,9 +146,9 @@ fn casecmp(a: &str, b: &str) -> Ordering {
 }
 
 /// read_dir(): the entries the frontend would list, sorted by name; md:
-/// the system is the Mega Drive one (hidden()); the bool: a CD sheet is
-/// present
-fn read_dir(path: &Path, md: bool) -> (Vec<Ent>, bool) {
+/// what the system folder lists that others hide (hidden()); the bool: a CD
+/// sheet is present
+fn read_dir(path: &Path, md: Roms) -> (Vec<Ent>, bool) {
     let mut out = Vec::new();
     let mut cd = false;
     let Ok(rd) = fs::read_dir(path) else {
@@ -152,11 +185,14 @@ fn read_dir(path: &Path, md: bool) -> (Vec<Ent>, bool) {
     (out, cd)
 }
 
-/// display_name(): the file name without its extension, then without
-/// trailing (...) / [...] groups and spaces
+/// display_name(): the file name without its extension (both of a PICO-8
+/// cart picture: celeste.p8.png), then without trailing (...) / [...]
+/// groups and spaces
 pub fn display_name(file: &str) -> String {
     let mut buf: &str = file;
-    if let Some(dot) = buf.rfind('.') {
+    if p8_png(buf) {
+        buf = &buf[..buf.len() - 7];
+    } else if let Some(dot) = buf.rfind('.') {
         if dot != 0 {
             buf = &buf[..dot];
         }
@@ -248,6 +284,7 @@ pub fn scan(sys_dir: &Path) -> Vec<Game> {
                     size,
                     has_label: false,
                     sub_folder: true,
+                    own_picture: false,
                 });
             }
             continue;
@@ -265,6 +302,7 @@ pub fn scan(sys_dir: &Path) -> Vec<Game> {
             size,
             has_label: false,
             sub_folder: false,
+            own_picture: md == Roms::P8 && p8_png(&e.name),
         });
     }
     if let Some(names) = gamelist::read_names(sys_dir) {
@@ -281,12 +319,15 @@ pub fn scan(sys_dir: &Path) -> Vec<Game> {
     games
 }
 
-/// Only the number of games (no gamelist, no labels): for the Home page.
+/// Only the number of games and of those with a picture on the cartridge
+/// (a label file, or a PICO-8 cart that is its own); no gamelist: for the
+/// Home page.
 pub fn count(sys_dir: &Path) -> (usize, usize) {
+    let p8 = md_roms(sys_dir) == Roms::P8;
     let games = scan_keys(sys_dir);
     let labels = games
         .iter()
-        .filter(|k| label::valid_file(&label_path(sys_dir, k)))
+        .filter(|k| (p8 && p8_png(k) && sys_dir.join(k).is_file()) || label::valid_file(&label_path(sys_dir, k)))
         .count();
     (games.len(), labels)
 }
@@ -325,20 +366,32 @@ mod tests {
         assert_eq!(display_name("Game (a (b)).sfc"), "Game");
         assert_eq!(display_name(".hidden"), ".hidden");
         assert_eq!(display_name("Final Fantasy VII (Disc 1)"), "Final Fantasy VII");
+        // a PICO-8 cart picture: both extensions go
+        assert_eq!(display_name("celeste.p8.png"), "celeste");
+        assert_eq!(display_name("Celeste (v1.1).P8.PNG"), "Celeste");
+        assert_eq!(display_name("celeste.p8"), "celeste");
+        assert_eq!(display_name(".p8.png"), ".p8");
     }
 
     #[test]
     fn hidden_files() {
-        assert!(hidden("save.srm", false));
-        assert!(hidden("x.state12", false));
-        assert!(hidden("gamelist.xml", false));
-        assert!(hidden(".DS_Store", false));
-        assert!(!hidden("game.zip", false));
-        assert!(!hidden("game.statex", false));
+        use Roms::*;
+        assert!(hidden("save.srm", Plain));
+        assert!(hidden("x.state12", Plain));
+        assert!(hidden("gamelist.xml", Plain));
+        assert!(hidden(".DS_Store", Plain));
+        assert!(!hidden("game.zip", Plain));
+        assert!(!hidden("game.statex", Plain));
         // .md: Mega Drive roms in roms/megadrive, a read-me elsewhere
-        assert!(hidden("README.md", false));
-        assert!(!hidden("Sonic (USA, Europe).md", true));
-        assert!(hidden("Sonic.srm", true));
+        assert!(hidden("README.md", Plain));
+        assert!(!hidden("Sonic (USA, Europe).md", Md));
+        assert!(hidden("Sonic.srm", Md));
+        // .p8.png: a PICO-8 cart in roms/pico8, a picture elsewhere
+        assert!(hidden("celeste.p8.png", Plain) && hidden("celeste.p8.png", Md));
+        assert!(!hidden("celeste.p8.png", P8) && !hidden("Celeste.P8.PNG", P8));
+        assert!(hidden("boxart.png", P8) && hidden(".p8.png", P8) && hidden("README.md", P8));
+        assert!(!hidden("celeste.p8", P8) && !hidden("celeste.p8", Plain));
+        assert!(p8_png("a.p8.png") && !p8_png(".p8.png") && !p8_png("a.png") && !p8_png("é.p8.pn"));
     }
 
     #[test]
@@ -360,6 +413,27 @@ mod tests {
         assert_eq!(g[2].rel, "Final Fantasy VII (USA)/FF7.m3u");
         assert_eq!(count(&dir).0, 3);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p8_carts_only_in_pico8() {
+        let roms = std::env::temp_dir().join(format!("x7p8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&roms);
+        for sys in ["pico8", "nes"] {
+            fs::create_dir_all(roms.join(sys).join("media/x7")).unwrap();
+            fs::write(roms.join(sys).join("celeste.p8.png"), "x").unwrap();
+            fs::write(roms.join(sys).join("Jelpi (demo).p8"), "x").unwrap();
+            fs::write(roms.join(sys).join("cover.png"), "x").unwrap();
+        }
+        let g = scan(&roms.join("pico8"));
+        let keys: Vec<_> = g.iter().map(|g| (g.key.as_str(), g.name.as_str(), g.own_picture)).collect();
+        assert_eq!(keys, [("celeste.p8.png", "celeste", true), ("Jelpi (demo).p8", "Jelpi", false)]);
+        // the cart that is its own picture counts as one with a picture
+        assert_eq!(count(&roms.join("pico8")), (2, 1));
+        let g = scan(&roms.join("nes"));
+        assert_eq!(g.iter().map(|g| (g.key.as_str(), g.own_picture)).collect::<Vec<_>>(), [("Jelpi (demo).p8", false)]);
+        assert_eq!(count(&roms.join("nes")), (1, 0));
+        let _ = fs::remove_dir_all(&roms);
     }
 
     #[test]

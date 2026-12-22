@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use super::boxart_match;
 use super::{net, Kind};
+use crate::systems::{Face, SYSTEMS};
 
 /// X7 folder -> LaunchBox platform names (as in Metadata.xml).
 pub fn platforms(folder: &str) -> &'static [&'static str] {
@@ -59,6 +60,28 @@ pub fn platforms(folder: &str) -> &'static [&'static str] {
         "psx" => &["Sony Playstation"],
         "neogeo" => &["SNK Neo Geo AES", "SNK Neo Geo MVS"],
         "fbneo" | "mame" => &["Arcade"],
+        // The systems to come, each name as in Metadata.xml (December
+        // 2026). It has no platform for Thomson MO/TO, Java ME, CHIP-8,
+        // TIC-80, LowRes NX and VaporSpec.
+        "pico8" => &["PICO-8"],
+        "supergrafx" => &["PC Engine SuperGrafx"],
+        "pcfx" => &["NEC PC-FX"],
+        "channelf" => &["Fairchild Channel F"],
+        "supervision" => &["Watara Supervision"],
+        "gw" => &["Nintendo Game & Watch"],
+        "arduboy" => &["Arduboy"],
+        "pocketstation" => &["Sony PocketStation"],
+        "c64" => &["Commodore 64"],
+        "vic20" => &["Commodore VIC-20"],
+        "amiga600" => &["Commodore Amiga"],
+        "atari800" => &["Atari 800"],
+        "atarist" => &["Atari ST"],
+        "zx81" => &["Sinclair ZX-81"],
+        "pc88" => &["NEC PC-8801"],
+        "x1" => &["Sharp X1"],
+        "dos" => &["MS-DOS"],
+        "scummvm" => &["ScummVM"],
+        "openbor" => &["OpenBOR"],
         _ => &[],
     }
 }
@@ -105,27 +128,62 @@ const FOLDERS: &[&str] = &[
     "neogeo",
     "fbneo",
     "mame",
+    "pico8",
+    "supergrafx",
+    "pcfx",
+    "channelf",
+    "supervision",
+    "gw",
+    "arduboy",
+    "pocketstation",
+    "c64",
+    "vic20",
+    "amiga600",
+    "atari800",
+    "atarist",
+    "zx81",
+    "pc88",
+    "x1",
+    "dos",
+    "scummvm",
+    "openbor",
 ];
 
 pub const METADATA_URL: &str = "https://gamesdb.launchbox-app.com/Metadata.zip";
 
 /// A file of this name in the index says how its lines are laid out. An
 /// index of an older version of this app is without it: it has no photos of
-/// the cartridges, and is made again.
-pub(super) const LAYOUT: &str = "layout-2";
+/// the cartridges (before layout-2) or none of the platforms and screens
+/// the systems to come need (before layout-3), and is made again.
+pub(super) const LAYOUT: &str = "layout-3";
 
 /// The pictures of the cartridge or disc itself: a photo, then a fan's
 /// remake of one.
 const MEDIA: &[&str] = &["Cart - Front", "Fanart - Cart - Front", "Disc", "Fanart - Disc"];
 
-/// The ones that show what a platform's games came on. The arcade boards
-/// have none: their sticker is the title screen.
+/// The ones that show what a platform's games came on, as the system's 3D
+/// model has it. The systems whose sticker is a screen have none (the
+/// arcade boards, a Game & Watch: its "cartridge" photos show the whole
+/// unit).
 fn media_types(platform: &str) -> &'static [&'static str] {
     match platform {
-        "Arcade" => &[],
-        "Sega CD" | "NEC TurboGrafx-CD" | "Sony Playstation" => &MEDIA[2..],
+        "Arcade" | "OpenBOR" | "Nintendo Game & Watch" | "Arduboy" | "Sony PocketStation" => &[],
+        // a CD
+        "Sega CD" | "NEC TurboGrafx-CD" | "Sony Playstation" | "NEC PC-FX" | "ScummVM" => &MEDIA[2..],
+        // a floppy disk, filed as a disc by most and as a cartridge by some
+        "Commodore Amiga" | "Atari ST" | "MS-DOS" | "NEC PC-8801" | "Sharp X1" => MEDIA,
         _ => &MEDIA[..2],
     }
+}
+
+/// Are the pictures of a platform's games on screen kept: their title
+/// screens, and pictures of them being played? Only where a system's
+/// sticker can be one ([Face]): a title-only duplicate must not make a
+/// title ambiguous for the others.
+fn keeps_screens(platform: &str) -> bool {
+    SYSTEMS
+        .iter()
+        .any(|s| matches!(s.face, Face::Board | Face::Screen | Face::Computer) && platforms(s.folder).contains(&platform))
 }
 
 /// A picture from this region can show the kind of cartridge the system's
@@ -319,9 +377,11 @@ fn field(t: &str) -> Option<(&str, &str)> {
 
 /// Streams Metadata.xml and writes `<platform>.tsv` into `out_dir` for
 /// `platforms`: `id \t name|alternate|... \t region=file|... \t file|...
-/// \t region=file|...` (front boxes, title screens for the Arcade platform
-/// only, photos of the cartridge or disc). Games with none of them are
-/// skipped. One element per line and escaped text make a line reader safe.
+/// \t region=file|... \t file|...` (front boxes, title screens, photos of
+/// the cartridge or disc, pictures of the game being played; the two kinds
+/// of screen only for the platforms that [keeps_screens]). Games with none
+/// of them are skipped. One element per line and escaped text make a line
+/// reader safe.
 /// Lines are decoded lossily, so one bad UTF-8 byte does not abort the
 /// build. An error when no game at all is written.
 pub fn build_index<R: BufRead>(
@@ -334,6 +394,7 @@ pub fn build_index<R: BufRead>(
     let mut games: HashMap<String, (String, Vec<String>)> = HashMap::new(); // id -> platform, names
     let mut boxes: HashMap<String, Vec<(String, String)>> = HashMap::new(); // id -> (region, file), front boxes
     let mut titles: HashMap<String, Vec<String>> = HashMap::new(); // id -> title screens
+    let mut plays: HashMap<String, Vec<String>> = HashMap::new(); // id -> the game being played
     let mut media: HashMap<String, Vec<(usize, String, String)>> = HashMap::new(); // id -> (in MEDIA, region, file)
     let mut section = "";
     let mut cur: HashMap<String, String> = HashMap::new();
@@ -407,6 +468,8 @@ pub fn build_index<R: BufRead>(
                             .push((region.unwrap_or_default(), file));
                     } else if kind == "Screenshot - Game Title" {
                         titles.entry(id).or_default().push(file);
+                    } else if kind == "Screenshot - Gameplay" {
+                        plays.entry(id).or_default().push(file);
                     } else if let Some(i) = MEDIA.iter().position(|m| *m == kind) {
                         media
                             .entry(id)
@@ -437,13 +500,12 @@ pub fn build_index<R: BufRead>(
     let mut writers: HashMap<String, BufWriter<File>> = HashMap::new();
     for (id, (platform, names)) in &games {
         let front = boxes.get(id);
-        // Title screens are kept for Arcade only: no other system uses
-        // them, and a title-only duplicate must not make a title ambiguous.
-        let title = if platform == "Arcade" {
-            titles.get(id)
-        } else {
-            None
-        };
+        // The screens are kept only where a sticker can be one: no other
+        // system uses them, and a title-only duplicate must not make a
+        // title ambiguous.
+        let screens = keeps_screens(platform);
+        let title = titles.get(id).filter(|_| screens);
+        let play = plays.get(id).filter(|_| screens);
         let types = media_types(platform);
         let mut photos: Vec<&(usize, String, String)> = media
             .get(id)
@@ -452,7 +514,11 @@ pub fn build_index<R: BufRead>(
             .filter(|m| types.contains(&MEDIA[m.0]))
             .collect();
         photos.sort_by_key(|m| m.0); // the order within a type stays
-        if front.is_none_or(Vec::is_empty) && title.is_none_or(Vec::is_empty) && photos.is_empty() {
+        if front.is_none_or(Vec::is_empty)
+            && title.is_none_or(Vec::is_empty)
+            && play.is_none_or(Vec::is_empty)
+            && photos.is_empty()
+        {
             continue;
         }
         let mut seen: Vec<&str> = Vec::new();
@@ -479,12 +545,13 @@ pub fn build_index<R: BufRead>(
                 .join("|")
         });
         let title_str = title.map_or_else(String::new, |b| b.join("|"));
+        let play_str = play.map_or_else(String::new, |b| b.join("|"));
         let photo_str = photos
             .iter()
             .map(|(_, r, f)| format!("{r}={f}"))
             .collect::<Vec<_>>()
             .join("|");
-        writeln!(w, "{id}\t{}\t{box_str}\t{title_str}\t{photo_str}", clean.join("|"))?;
+        writeln!(w, "{id}\t{}\t{box_str}\t{title_str}\t{photo_str}\t{play_str}", clean.join("|"))?;
         *count.entry(platform.clone()).or_insert(0) += 1;
     }
     for w in writers.values_mut() {
@@ -501,7 +568,8 @@ pub fn build_index<R: BufRead>(
 }
 
 /// A game in a platform index: its names, front boxes by region, title
-/// screens, photos of its cartridge or disc by region.
+/// screens, photos of its cartridge or disc by region, pictures of it
+/// being played.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Game {
     pub id: String,
@@ -509,6 +577,7 @@ pub struct Game {
     pub boxes: Vec<(String, String)>,
     pub titles: Vec<String>,
     pub media: Vec<(String, String)>,
+    pub plays: Vec<String>,
 }
 
 /// One index file's lines; the ones of an older index (3 or 4 columns) too.
@@ -527,21 +596,16 @@ pub fn parse_index(text: &str) -> Vec<Game> {
             if parts.len() < 3 {
                 return None;
             }
-            let titles = if parts.len() >= 4 && !parts[3].is_empty() {
-                parts[3]
-                    .split('|')
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            } else {
-                Vec::new()
+            let files = |i: usize| -> Vec<String> {
+                parts.get(i).map_or_else(Vec::new, |p| p.split('|').filter(|s| !s.is_empty()).map(str::to_string).collect())
             };
             Some(Game {
                 id: parts[0].to_string(),
                 names: parts[1].split('|').map(str::to_string).collect(),
                 boxes: by_region(parts[2]),
-                titles,
+                titles: files(3),
                 media: parts.get(4).map(|p| by_region(p)).unwrap_or_default(),
+                plays: files(5),
             })
         })
         .collect()
@@ -604,14 +668,14 @@ impl Lookup {
         })
     }
 
-    /// The game called `source`, for its box front or title screen, or None
-    /// when no game with either has that title, or more than one on the same
-    /// platform that [which] can't tell apart.
+    /// The game called `source`, for its box front or a picture of its
+    /// screen, or None when no game with either has that title, or more than
+    /// one on the same platform that [which] can't tell apart.
     pub fn find(&self, source: &str, prefs: &[String]) -> Option<&Game> {
         let hits = self
             .called(source)
             .map(|mut g| {
-                g.retain(|g| !g.boxes.is_empty() || !g.titles.is_empty());
+                g.retain(|g| !g.boxes.is_empty() || !g.titles.is_empty() || !g.plays.is_empty());
                 g
             })
             .find(|g| !g.is_empty())?;
@@ -1087,6 +1151,7 @@ impl Session {
             let file = match kind {
                 Kind::Box => pick_box(game, name, prefs),
                 Kind::Title => game.titles.first().cloned(),
+                Kind::Play => game.plays.first().cloned(),
             };
             if let Some(file) = file {
                 return Some(image_url(&file));
@@ -1574,6 +1639,87 @@ mod tests {
         // this version's index; one made before it had photos is not
         assert!(has_photos(&cache));
         std::fs::remove_file(index.join(LAYOUT)).unwrap();
+        assert!(!has_photos(&cache));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn computers_and_screens() {
+        let data = photos(&[
+            // a floppy disk is filed as a disc by most and as a cartridge by some
+            ("1", "MS-DOS", "Lemmings", &[
+                ("Disc", "", "dos-disk.png"),
+                ("Cart - Front", "", "dos-cart.png"),
+                ("Box - Front", "", "dos-box.png"),
+            ]),
+            ("2", "Commodore Amiga", "Lemmings", &[("Disc", "", "amiga-disk.png")]),
+            // a computer's games: the title screen and the game being played
+            // are kept, for the ones without a box
+            ("3", "Commodore 64", "Boulder Dash", &[
+                ("Screenshot - Game Title", "", "bd-title.png"),
+                ("Screenshot - Gameplay", "", "bd-play.png"),
+                ("Cart - Front", "", "bd-tape.png"),
+            ]),
+            ("4", "Commodore 64", "Paradroid", &[("Screenshot - Gameplay", "", "paradroid-play.png")]),
+            // a Game & Watch: the screen, and no photo (it shows the unit)
+            ("5", "Nintendo Game & Watch", "Fire", &[
+                ("Cart - Front", "", "fire-unit.png"),
+                ("Screenshot - Gameplay", "", "fire-play.png"),
+            ]),
+            ("6", "PICO-8", "Celeste", &[("Cart - Front", "", "celeste.png")]),
+            ("7", "NEC PC-FX", "Chip Chan Kick!", &[("Disc", "", "chip.png"), ("Cart - Front", "", "x.png")]),
+            // a console's games on screen are not kept
+            ("8", "Nintendo Entertainment System", "Contra", &[
+                ("Box - Front", "", "contra-box.png"),
+                ("Screenshot - Gameplay", "", "contra-play.png"),
+                ("Screenshot - Game Title", "", "contra-title.png"),
+            ]),
+            ("9", "Nintendo Entertainment System", "Gradius", &[("Screenshot - Gameplay", "", "gradius-play.png")]),
+        ]);
+        let cache = temp_dir("lb-screens");
+        let index = cache.join("launchbox").join("index");
+        let names = all_platform_names();
+        for p in ["MS-DOS", "Commodore Amiga", "Commodore 64", "Nintendo Game & Watch", "PICO-8", "NEC PC-FX"] {
+            assert!(names.iter().any(|n| n == p), "{p}");
+        }
+        let platforms: HashSet<&str> = names.iter().map(String::as_str).collect();
+        let counts = build_index(Cursor::new(data), &platforms, &index, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        // the one with pictures of the game being played only: kept for the
+        // computer, not for the console
+        assert_eq!(counts.get("Commodore 64"), Some(&2));
+        assert_eq!(counts.get("Nintendo Entertainment System"), Some(&1));
+
+        let session = Session::new(cache.clone());
+        let file = |u: String| u.trim_start_matches("https://images.launchbox-app.com/").to_string();
+        let urls = |folder: &str, name: &str| -> Vec<String> {
+            let mut u: Vec<String> = session.media_urls(folder, &[name.to_string()], &[]).into_iter().map(file).collect();
+            u.sort();
+            u
+        };
+        let pic = |folder: &str, name: &str, kind: Kind| session.image_url_for(folder, &[name.to_string()], kind, &[]).map(file);
+        assert_eq!(urls("dos", "Lemmings"), ["dos-cart.png", "dos-disk.png"]);
+        assert_eq!(urls("amiga600", "Lemmings"), ["amiga-disk.png"]);
+        assert_eq!(urls("pico8", "Celeste"), ["celeste.png"]);
+        assert_eq!(urls("pcfx", "Chip Chan Kick!"), ["chip.png"]);
+        assert_eq!(pic("dos", "Lemmings", Kind::Box).as_deref(), Some("dos-box.png"));
+        // what the fitting makes of a photo is its business: a cassette's is
+        // offered for the Commodore 64 like a cartridge's
+        assert_eq!(urls("c64", "Boulder Dash"), ["bd-tape.png"]);
+        assert_eq!(pic("c64", "Boulder Dash", Kind::Title).as_deref(), Some("bd-title.png"));
+        assert_eq!(pic("c64", "Boulder Dash", Kind::Play).as_deref(), Some("bd-play.png"));
+        assert_eq!(pic("c64", "Paradroid", Kind::Play).as_deref(), Some("paradroid-play.png"));
+        assert_eq!(pic("c64", "Paradroid", Kind::Title), None);
+        assert!(urls("gw", "Fire").is_empty());
+        assert_eq!(pic("gw", "Fire", Kind::Play).as_deref(), Some("fire-play.png"));
+        assert_eq!(pic("nes", "Contra", Kind::Box).as_deref(), Some("contra-box.png"));
+        assert_eq!(pic("nes", "Contra", Kind::Play), None);
+        assert_eq!(pic("nes", "Contra", Kind::Title), None);
+        assert_eq!(pic("nes", "Gradius", Kind::Play), None);
+
+        // an index of the version before this one (five columns, without
+        // these platforms) is not this one's: it is made again
+        assert!(has_photos(&cache));
+        std::fs::rename(index.join(LAYOUT), index.join("layout-2")).unwrap();
         assert!(!has_photos(&cache));
         let _ = std::fs::remove_dir_all(&cache);
     }

@@ -1,0 +1,16 @@
+{
+  "console": "../consoles/lowresnx.obj",
+  "media": "../media/lowresnx.obj",
+  "view": [20, 14],
+  "parts": {
+    "screen": {"slide": [0, -3.95, 0]}
+  },
+  "path": [
+    {"pos": [5.79, 13.9, -0.05], "rot": [0, 0, 0]},
+    {"pos": [5.79, 7.45, -0.05], "rot": [0, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.9, "media": [0, 1]},
+    {"time": 0.4, "open": ["screen"]}
+  ]
+}

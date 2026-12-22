@@ -1,0 +1,20 @@
+{
+  "console": "../consoles/chip8.obj",
+  "media": "../media/chip8.obj",
+  "view": [-16, 44],
+  "parts": {
+    "lid": {"hinge": {"pivot": [0.0, 4.878, 0.76], "axis": [1, 0, 0], "angle": -80}},
+    "switch": {"slide": [0, 0.0, -1.0]}
+  },
+  "path": [
+    {"pos": [15.8, 16.737, 13.839], "rot": [-89.433, 0, 0]},
+    {"pos": [15.8, 5.737, 7.939], "rot": [-89.433, 0, 0]},
+    {"pos": [15.8, 3.737, 7.839], "rot": [-89.433, 0, 0]}
+  ],
+  "steps": [
+    {"time": 0.3, "open": ["lid"]},
+    {"time": 0.7, "media": [0, 2]},
+    {"time": 0.3, "close": ["lid"]},
+    {"time": 0.2, "open": ["switch"]}
+  ]
+}

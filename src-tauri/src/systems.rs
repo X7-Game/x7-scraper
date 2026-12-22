@@ -8,43 +8,90 @@
 //! The Ports system (roms/ports) is not here: each port of the TreeFrogUI
 //! collection brings its own boxart.png, which the console shows as it is.
 //!
+//! After the systems of X7 Game's systems.txt come the ones its next update
+//! is to add (X7 Game's docs/NEW-SYSTEMS-HANDOFF.md, groups A to C), whose
+//! models are made already: a card can have their games before the console
+//! lists them. Nintendo DS and PSP (group D) are not planned, so not here.
+//!
 //! The label aspect of each system comes from the `# image_aspect` line of
 //! its media model (models/media/<model>.obj, copied from X7 Game's
 //! assets/models), the same line X7 Game's tools/frontend/mklabel.py reads.
 
 use std::sync::OnceLock;
 
+/// What the picture area of a system's medium is, which says what kind of
+/// picture belongs on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    /// a printed label (a cartridge, a card, a disc): the scan of the
+    /// label, else the label on a photo of the medium, else the box front
+    Label,
+    /// the same on a computer's medium (a floppy disk, a cassette, a
+    /// cartridge). Many of these games came in no box worth the name: for
+    /// want of the three, the title screen
+    Computer,
+    /// a screen: an LCD (Game & Watch, PocketStation), a label in the
+    /// shape of the system's own screen (TIC-80, LowRes NX, VaporSpec) or
+    /// the medium of games that never had a label or a box (Arduboy,
+    /// CHIP-8, Java). The title screen, else a picture of the game being
+    /// played, else the box front
+    Screen,
+    /// an arcade board: the title screen and nothing else. For an arcade
+    /// game, a "label" and a "box" are photos of the cabinet or flyers
+    Board,
+    /// the game file is its own picture: a PICO-8 cart (.p8.png) is a
+    /// picture of a cartridge, which the console shows as it is. Only a
+    /// cart that is not one (.p8) gets a sticker: that picture of it
+    Own,
+}
+
 pub struct System {
     pub folder: &'static str,
     pub name: &'static str,
     pub model: &'static str,
-    /// ScreenScraper system ids, the first is the main one
+    /// ScreenScraper system ids, the first is the main one; none: it does
+    /// not have the system
     pub ss_ids: &'static [u32],
     /// arcade sets: matched by their set name, not by checksums
     pub arcade: bool,
-    /// an arcade board (no label, no box): the sticker is the title screen
-    pub board: bool,
+    pub face: Face,
     media_obj: &'static str,
+}
+
+impl System {
+    /// the sticker is a screen's picture: shown whole, on black where the
+    /// shapes differ, not cut to the area like a label
+    pub fn screen(&self) -> bool {
+        matches!(self.face, Face::Board | Face::Screen)
+    }
 }
 
 macro_rules! sys {
     ($folder:literal, $name:literal, $model:literal, $ids:expr) => {
-        sys!($folder, $name, $model, $ids, false, false)
+        sys!($folder, $name, $model, $ids, false, Face::Label)
     };
-    ($folder:literal, $name:literal, $model:literal, $ids:expr, $arcade:expr, $board:expr) => {
+    ($folder:literal, $name:literal, $ids:expr, $face:expr) => {
+        sys!($folder, $name, $folder, $ids, false, $face)
+    };
+    ($folder:literal, $name:literal, $model:literal, $ids:expr, $arcade:expr, $face:expr) => {
         System {
             folder: $folder,
             name: $name,
             model: $model,
             ss_ids: $ids,
             arcade: $arcade,
-            board: $board,
+            face: $face,
             media_obj: include_str!(concat!("../../models/media/", $model, ".obj")),
         }
     };
 }
 
-/// In the order of X7 Game's systems.txt (the order of the Home page).
+/// How many of [SYSTEMS] X7 Game's systems.txt lists today: the console
+/// does not show the games of the ones after them yet.
+pub const LISTED: usize = 38;
+
+/// In the order of X7 Game's systems.txt (the order of the Home page), then
+/// the systems to come, in the order its handoff proposes.
 pub static SYSTEMS: &[System] = &[
     sys!("nes", "Nintendo NES / Famicom", "nes", &[3]),
     sys!("fds", "Famicom Disk System", "fds", &[106]),
@@ -79,13 +126,47 @@ pub static SYSTEMS: &[System] = &[
     sys!("msx2", "MSX2", "msx2", &[116, 113]),
     sys!("zxspectrum", "ZX Spectrum", "zxspectrum", &[76]),
     sys!("amstradcpc", "Amstrad CPC", "amstradcpc", &[65]),
+    sys!("pico8", "PICO-8", &[234], Face::Own),
     sys!("psx", "PlayStation", "psx", &[57]),
     // Neo Geo cartridges: the AES label and box, the title screen last
-    sys!("neogeo", "Neo Geo", "neogeo", &[142, 75], true, false),
+    sys!("neogeo", "Neo Geo", "neogeo", &[142, 75], true, Face::Label),
     // the "Arcade" system: roms/mame on the MAME cabinet (model arcade);
     // the FB Alpha 2012 cores run the sets they know
-    sys!("mame", "Arcade", "arcade", &[75], true, true),
-    sys!("fbneo", "FB Alpha (CPS-1, CPS-2, Neo Geo)", "fbneo", &[75, 142], true, true),
+    sys!("mame", "Arcade", "arcade", &[75], true, Face::Board),
+    sys!("fbneo", "FB Alpha (CPS-1, CPS-2, Neo Geo)", "fbneo", &[75, 142], true, Face::Board),
+    // ---- to come (not in systems.txt yet) ----
+    sys!("supergrafx", "PC Engine SuperGrafx", &[105], Face::Label),
+    sys!("pcfx", "PC-FX", &[72], Face::Label),
+    sys!("channelf", "Fairchild Channel F", &[80], Face::Label),
+    sys!("supervision", "Watara Supervision", &[207], Face::Label),
+    // the medium is the LCD panel with its printed scene
+    sys!("gw", "Game & Watch", &[52], Face::Screen),
+    sys!("arduboy", "Arduboy", &[263], Face::Screen),
+    // the medium is the PocketStation, the picture is on its LCD.
+    // ScreenScraper does not have it
+    sys!("pocketstation", "PocketStation", &[], Face::Screen),
+    sys!("c64", "Commodore 64", &[66], Face::Computer),
+    sys!("vic20", "Commodore VIC-20", &[73], Face::Computer),
+    sys!("amiga600", "Amiga", &[64, 111], Face::Computer),
+    sys!("atari800", "Atari 800", &[43], Face::Computer),
+    sys!("atarist", "Atari ST", &[42], Face::Computer),
+    sys!("zx81", "ZX81", &[77], Face::Computer),
+    sys!("thomson", "Thomson MO/TO", &[141], Face::Computer),
+    sys!("pc88", "NEC PC-8800", &[221], Face::Computer),
+    sys!("x1", "Sharp X1", &[220], Face::Computer),
+    sys!("dos", "DOS / PC", &[135], Face::Computer),
+    sys!("j2me", "Java ME", &[302], Face::Screen),
+    sys!("scummvm", "ScummVM", &[123], Face::Computer),
+    // the same board as the arcade cabinets'
+    sys!("openbor", "OpenBOR", &[214], Face::Board),
+    sys!("tic80", "TIC-80", &[222], Face::Screen),
+    sys!("lowresnx", "LowRes NX", &[244], Face::Screen),
+    // a cassette, as the COSMAC VIP loaded its programs from. No source
+    // has pictures of this system's games or of VaporSpec's (libretro has
+    // a DAT for CHIP-8 and no thumbnails): a picture of the user's own is
+    // the sticker
+    sys!("chip8", "CHIP-8", &[], Face::Screen),
+    sys!("vaporspec", "VaporSpec", &[], Face::Screen),
 ];
 
 pub fn by_folder(folder: &str) -> Option<&'static System> {
@@ -131,29 +212,61 @@ mod tests {
         assert!((by_folder("fbneo").unwrap().aspect() - 1.3333).abs() < 1e-6);
         assert!((by_folder("mame").unwrap().aspect() - 1.3333).abs() < 1e-6);
         assert!((by_folder("intellivision").unwrap().aspect() - 3.7384).abs() < 1e-6);
+        // the whole of a .p8.png, 160 x 205
+        assert!((by_folder("pico8").unwrap().aspect() - 160.0 / 205.0).abs() < 1e-4);
+        // the shapes of their own screens: 240 x 136, 160 x 128
+        assert!((by_folder("tic80").unwrap().aspect() - 240.0 / 136.0).abs() < 1e-4);
+        assert!((by_folder("lowresnx").unwrap().aspect() - 1.25).abs() < 1e-6);
+        // one model for two systems: the 3.5" disk, the 5.25" one, the cassette
+        let same = |a: &str, b: &str| by_folder(a).unwrap().aspect() == by_folder(b).unwrap().aspect();
+        assert!(same("atarist", "amiga600") && same("dos", "pc88") && same("dos", "x1"));
+        assert!(same("zx81", "zxspectrum") && same("chip8", "zx81") && same("openbor", "mame"));
     }
 
     /// the folders of X7 Game's systems.txt, in its order (x7game commit
-    /// 5161e85 and later): a system the console lists must be here
+    /// 0f9ca32, with pico8): a system the console lists must be here
     #[test]
     fn the_consoles_systems() {
         let folders: Vec<&str> = SYSTEMS.iter().map(|s| s.folder).collect();
         assert_eq!(
-            folders,
+            folders[..LISTED],
             [
                 "nes", "fds", "snes", "gb", "gbc", "gba", "pokemini", "virtualboy", "mastersystem",
                 "megadrive", "gamegear", "sg1000", "segacd", "sega32x", "pico", "pcengine", "pcenginecd",
                 "ngp", "ngpc", "wswan", "wswanc", "atari2600", "atari5200", "atari7800", "lynx",
                 "colecovision", "intellivision", "vectrex", "o2em", "msx1", "msx2", "zxspectrum",
-                "amstradcpc", "psx", "neogeo", "mame", "fbneo",
+                "amstradcpc", "pico8", "psx", "neogeo", "mame", "fbneo",
+            ]
+        );
+        // the ones to come: the lines of the handoff's section 7, in its order
+        assert_eq!(
+            folders[LISTED..],
+            [
+                "supergrafx", "pcfx", "channelf", "supervision", "gw", "arduboy", "pocketstation", "c64",
+                "vic20", "amiga600", "atari800", "atarist", "zx81", "thomson", "pc88", "x1", "dos", "j2me",
+                "scummvm", "openbor", "tic80", "lowresnx", "chip8", "vaporspec",
             ]
         );
         // the console never scans roms/arcade: "arcade" is mame's model
         assert!(by_folder("arcade").is_none());
         assert_eq!(by_folder("mame").unwrap().model, "arcade");
+        // not planned for X7 Game (the handoff's group D)
+        assert!(by_folder("nds").is_none() && by_folder("psp").is_none());
+        let mut seen = std::collections::HashSet::new();
         for s in SYSTEMS {
-            assert!(!s.ss_ids.is_empty(), "{}", s.folder);
-            assert_eq!(s.board, s.folder == "mame" || s.folder == "fbneo", "{}", s.folder);
+            assert!(seen.insert(s.folder), "{} twice", s.folder);
+            // ScreenScraper has all but these three
+            let none = ["pocketstation", "chip8", "vaporspec"].contains(&s.folder);
+            assert_eq!(s.ss_ids.is_empty(), none, "{}", s.folder);
+            // the arcade boards: no label, no box
+            let board = s.face == Face::Board;
+            assert_eq!(board, ["mame", "fbneo", "openbor"].contains(&s.folder), "{}", s.folder);
+            assert!(!board || s.screen());
+            // every one before this update is as it was
+            if SYSTEMS.iter().position(|x| x.folder == s.folder).unwrap() < LISTED && s.folder != "pico8" {
+                assert!(matches!(s.face, Face::Label | Face::Board), "{}", s.folder);
+            }
         }
+        assert_eq!(by_folder("pico8").unwrap().face, Face::Own);
     }
 }

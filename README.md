@@ -90,10 +90,10 @@ Press **X**, right-click, or click the game in the centre to open its options:
 
 | Setting | |
 |---|---|
-| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources: **libretro thumbnails** (box fronts), the **LaunchBox** Games Database (the label, from a photo of the cartridge or disc, and box fronts) and **TheGamesDB** (box fronts). libretro and LaunchBox have the arcade title screens too. Each can be turned off. A free source is asked when ScreenScraper has no picture that fits the cartridge, does not know the game, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
+| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources: **libretro thumbnails** (box fronts), the **LaunchBox** Games Database (the label, from a photo of the cartridge or disc, and box fronts) and **TheGamesDB** (box fronts). libretro and LaunchBox have title screens too, and pictures of the game being played. Each can be turned off. A free source is asked when ScreenScraper has no picture that fits the cartridge, does not know the game, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
 | Preferred region | Which region's label and name to use when ScreenScraper has several, and which region's cartridge and box the free sources pick. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the label of the cartridge or disc, or the box front when there is no label that fits. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. With *Label only* no box front is used: a game without a label gets no sticker. |
+| Stickers | *Label, then box front* (the default) uses the label of the cartridge or disc, or the box front when there is no label that fits. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. A home computer's game with neither label nor box gets its title screen too, cut to the label like a box front. Where the 3D model shows a screen and not a label (a Game & Watch, an Arduboy, a phone: see *Systems*), the sticker is the title screen, then a picture of the game being played, then the box front. With *Label only* no box front is used: a game without a label gets no sticker. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -131,6 +131,19 @@ have that shape. The app looks for one that suits it:
   cartridge (a Famicom one for the NES) or one taken at an angle is not used.
 - **A box front:** the part with the most to see is used, which is nearly
   always the one with the title.
+- **A home computer's games** came on more than one kind of medium, and the
+  photos are mixed. A photo is used only when it shows what the 3D model is: a
+  cartridge for the VIC-20 and the Atari 800 (not a cassette), a floppy disk
+  for the Amiga, Atari ST, DOS, PC-8800 and Sharp X1 (not a CD), a CD for
+  ScummVM. A 3.5-inch disk is photographed either way up: the app tells by
+  the disk's cut corner or its metal shutter, and does not use a photo when
+  it cannot tell. Photos of Commodore 64 games are nearly all cassettes, so
+  its cartridge gets the label scan or the box front.
+- **A screen** (a title screen, or the game being played) is shown whole,
+  between black bars where its shape differs from the model's screen.
+- **A PICO-8 cartridge** that is a `.p8.png` file is its own picture: the
+  console shows the file itself, and the app makes no sticker for it. A `.p8`
+  text cartridge gets one like any other game.
 
 ### How games are matched
 
@@ -178,12 +191,43 @@ The systems of X7 Game's `systems.txt`, in the console's order:
 | `megadrive` | Sega Mega Drive / Genesis | | `msx2` | MSX2 |
 | `gamegear` | Sega Game Gear | | `zxspectrum` | ZX Spectrum |
 | `sg1000` | Sega SG-1000 | | `amstradcpc` | Amstrad CPC |
-| `segacd` | Sega CD / Mega CD | | `psx` | PlayStation |
-| `sega32x` | Sega 32X | | `neogeo` | Neo Geo |
-| `pico` | Sega Pico | | `mame` | Arcade |
-| `pcengine` | PC Engine / TurboGrafx-16 | | `fbneo` | FB Alpha (CPS-1, CPS-2, Neo Geo) |
-| `pcenginecd` | PC Engine CD / TurboGrafx-CD | | `ngp`, `ngpc` | Neo Geo Pocket, Pocket Color |
-| `wswan`, `wswanc` | WonderSwan, WonderSwan Color | | | |
+| `segacd` | Sega CD / Mega CD | | `pico8` | PICO-8 |
+| `sega32x` | Sega 32X | | `psx` | PlayStation |
+| `pico` | Sega Pico | | `neogeo` | Neo Geo |
+| `pcengine` | PC Engine / TurboGrafx-16 | | `mame` | Arcade |
+| `pcenginecd` | PC Engine CD / TurboGrafx-CD | | `fbneo` | FB Alpha (CPS-1, CPS-2, Neo Geo) |
+| `wswan`, `wswanc` | WonderSwan, WonderSwan Color | | `ngp`, `ngpc` | Neo Geo Pocket, Pocket Color |
+
+The app is also ready for the systems X7 Game is getting next. They come
+after the others in the carousel, marked *not on the console yet*: you can
+scrape them now, and the console shows the stickers once it lists the system.
+
+| Folder | System | The sticker is |
+|---|---|---|
+| `supergrafx` | PC Engine SuperGrafx | the HuCard's label, or the box front |
+| `pcfx` | PC-FX | the disc's label, or the box front |
+| `channelf` | Fairchild Channel F | the cartridge's label, or the box front |
+| `supervision` | Watara Supervision | the cartridge's label, or the box front |
+| `gw` | Game & Watch | the game's screen |
+| `arduboy` | Arduboy | the game's screen |
+| `pocketstation` | PocketStation | the game's screen (from LaunchBox: ScreenScraper does not have the system) |
+| `c64` | Commodore 64 | the cartridge's label, the box front, or the title screen |
+| `vic20` | Commodore VIC-20 | the cartridge's label, the box front, or the title screen |
+| `amiga600` | Amiga | the disk's label, the box front, or the title screen |
+| `atari800` | Atari 800 | the cartridge's label, the box front, or the title screen |
+| `atarist` | Atari ST | the disk's label, the box front, or the title screen |
+| `zx81` | ZX81 | the cassette's label, the box front, or the title screen |
+| `thomson` | Thomson MO/TO | the cartridge's label, the box front, or the title screen |
+| `pc88` | NEC PC-8800 | the disk's label, the box front, or the title screen |
+| `x1` | Sharp X1 | the disk's label, the box front, or the title screen |
+| `dos` | DOS / PC | the disk's label, the box front, or the title screen |
+| `j2me` | Java ME | the game's screen |
+| `scummvm` | ScummVM | the CD's label, the box front, or the title screen |
+| `openbor` | OpenBOR | the title screen, on an arcade board |
+| `tic80` | TIC-80 | the game's screen |
+| `lowresnx` | LowRes NX | the game's screen |
+| `chip8` | CHIP-8 | a picture of your own (*Use your own picture…*): no source has pictures of its games |
+| `vaporspec` | VaporSpec | a picture of your own: no source has pictures of its games |
 
 The console's *Ports* (`roms/ports`) bring their own box art, which the console
 shows as it is, so the app leaves them alone.
@@ -197,6 +241,8 @@ shows as it is, so the app leaves them alone.
 - LaunchBox and TheGamesDB come as whole databases (about 110 and 40 MB). They
   are downloaded when you scrape a system, once a month at most. For a single
   game, only LaunchBox's is, the first time the app needs a label from there.
+  After an update of the app that adds systems, LaunchBox's is downloaded
+  once more: the app's index of it has to take them in.
 - ScreenScraper limits requests per day and per minute. The app paces itself,
   and stops with a message when the day's quota runs out. The message says
   how many games and which systems it did not reach (the arcade systems are
