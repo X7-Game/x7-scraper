@@ -1310,7 +1310,7 @@ export class App {
       .sort((a, b) => Math.abs(a.o) - Math.abs(b.o));
     return near.map(({ g, o }) => {
       const [x, y, scale] = gameSlot(o);
-      const tex = this.labels.get(this.card!.card.path, s.folder, g.key, g.hasLabel) ?? this.labels.fallback();
+      const tex = this.labels.get(this.card!.card.path, s.folder, g.key, g.hasLabel) ?? this.labels.fallback(m.media.aspect);
       const it: Item = { mesh: m.media, cam, x, y: y + yoff, scale, tilt: [0, 0, 0], tex };
       if (this.g === "game") this.bob(it, o);
       return it;

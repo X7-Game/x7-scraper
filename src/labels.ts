@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The label pictures on the cartridges: the .x7l files of the card, and
 // the frontend's built-in sunset for a game without one (r3d.c
-// label_build()).
+// label_make()).
 
 import { api } from "./api";
-import type { R3D, Tex } from "./r3d";
+import { cropRect, type R3D, type Tex } from "./r3d";
 
 const RGB = (r: number, g: number, b: number) => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
 
@@ -17,15 +17,17 @@ function mix565(a: number, b: number, f: number): number {
   return (rr << 11) | (rg << 5) | rb;
 }
 
-/** sky gradient, sun, two hill layers, light bar: 128x64 */
-export function defaultLabel(): { w: number; h: number; px: Uint16Array } {
-  const W = 128, H = 64;
+/** the sunset's size, and its title bar's pixels in it (edge included) */
+const LABEL_W = 128, LABEL_H = 64;
+const BAR_X0 = 15, BAR_X1 = 112, BAR_Y0 = 6, BAR_Y1 = 13;
+
+/** sky gradient, sun, two hill layers, light bar (when barOn): 128x64 */
+export function defaultLabel(barOn: boolean): { w: number; h: number; px: Uint16Array } {
+  const W = LABEL_W, H = LABEL_H;
   const top = RGB(0x2b, 0x1c, 0x4e), mid = RGB(0x6e, 0x3a, 0x78), hor = RGB(0xc9, 0x70, 0x6a);
   const sun = RGB(0xe5, 0xb5, 0x4c), hillB = RGB(0x4b, 0x2b, 0x60), hillF = RGB(0x23, 0x15, 0x33);
   const bar = RGB(0xd8, 0xd4, 0xcc), edge = RGB(0x1a, 0x14, 0x24);
   const sunX = 0.62 * W, sunY = 0.52 * H, sunR = 0.13 * H;
-  const bx0 = Math.trunc(0.12 * W + 0.5), bx1 = Math.trunc(0.88 * W - 0.5);
-  const by0 = Math.trunc(0.1 * H + 0.5), by1 = Math.trunc(0.22 * H - 0.5);
   const px = new Uint16Array(W * H);
   for (let y = 0; y < H; y++) {
     const t = y / (H - 1);
@@ -43,12 +45,21 @@ export function defaultLabel(): { w: number; h: number; px: Uint16Array } {
       if (ds < sunR) c = sun;
       if (y >= hb) c = hillB;
       if (y >= hf) c = hillF;
-      if (y >= by0 && y <= by1 && x >= bx0 && x <= bx1)
-        c = x === bx0 || x === bx1 || y === by0 || y === by1 ? edge : bar;
+      if (barOn && y >= BAR_Y0 && y <= BAR_Y1 && x >= BAR_X0 && x <= BAR_X1)
+        c = x === BAR_X0 || x === BAR_X1 || y === BAR_Y0 || y === BAR_Y1 ? edge : bar;
       px[y * W + x] = c;
     }
   }
   return { w: W, h: H, px };
+}
+
+/**
+ * r3d_label_bar(): whether the sunset keeps its title bar on a label of this
+ * aspect: only where the label shows all of the bar (about 1.53 to 2.46).
+ */
+export function labelBar(area: number): boolean {
+  const [u0, u1, v0, v1] = cropRect(area, LABEL_W, LABEL_H);
+  return u0 <= BAR_X0 / LABEL_W && u1 >= (BAR_X1 + 1) / LABEL_W && v0 <= BAR_Y0 / LABEL_H && v1 >= (BAR_Y1 + 1) / LABEL_H;
 }
 
 /** an .x7l file (base64) as its picture, or null when it is not one */
@@ -74,19 +85,24 @@ export class Labels {
   private slots = new Map<string, Slot>();
   private clock = 0;
   private busy = false;
-  private sunset: Tex | null = null;
+  /** the sunset with its title bar (true) and without */
+  private sunsets = new Map<boolean, Tex>();
   constructor(private r: R3D, private limit = 40) {}
 
   private k(folder: string, key: string) {
     return `${folder}\u0000${key}`;
   }
 
-  fallback(): Tex {
-    if (!this.sunset) {
-      const d = defaultLabel();
-      this.sunset = this.r.texture(d.w, d.h, d.px);
+  /** the sunset, as the frontend shows it on a label of this aspect */
+  fallback(area: number): Tex {
+    const bar = labelBar(area);
+    let t = this.sunsets.get(bar);
+    if (!t) {
+      const d = defaultLabel(bar);
+      t = this.r.texture(d.w, d.h, d.px);
+      this.sunsets.set(bar, t);
     }
-    return this.sunset;
+    return t;
   }
 
   /** the picture if it is cached; asks for it when it is not */

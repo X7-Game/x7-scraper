@@ -87,6 +87,26 @@ function rot3(p: number[], r: [number, number, number]): number[] {
   return [x, y, z];
 }
 
+/**
+ * r3d_crop_rect(): the part of a tw x th picture that a picture area of this
+ * aspect (width over height) shows, as fractions of the picture: u0, u1, v0,
+ * v1, centred and never stretched. A picture wider than the area loses its
+ * sides, a taller one its top and bottom. No area shape or no picture size:
+ * all of it.
+ */
+export function cropRect(area: number, tw: number, th: number): [number, number, number, number] {
+  if (!(area > 0) || tw <= 0 || th <= 0) return [0, 1, 0, 1];
+  const ta = tw / th;
+  if (area > ta) {
+    const keep = ta / area;
+    const v0 = (1 - keep) / 2;
+    return [0, 1, v0, v0 + keep];
+  }
+  const keep = area / ta;
+  const u0 = (1 - keep) / 2;
+  return [u0, u0 + keep, 0, 1];
+}
+
 export interface Tex {
   tex: WebGLTexture;
   w: number;
@@ -318,20 +338,9 @@ export class R3D {
     gl.uniform3f(this.u.uEye, cam.c[0] + z1 * cam.syw, cam.c[1] + cam.dist * cam.sp, cam.c[2] + z1 * cam.cyw);
     gl.uniform3f(this.u.uFallback, m.fallback[0], m.fallback[1], m.fallback[2]);
     if (it.tex) {
-      // crop_update(): exactly the frontend's crop, including its choice
-      // of axis, so the preview matches the console
-      const ta = it.tex.w / it.tex.h;
-      let cu0 = 0, cu1 = 1, cv0 = 0, cv1 = 1;
-      if (m.aspect > ta) {
-        const keep = ta / m.aspect;
-        cu0 = (1 - keep) / 2;
-        cu1 = cu0 + keep;
-      } else {
-        const keep = m.aspect / ta;
-        cv0 = (1 - keep) / 2;
-        cv1 = cv0 + keep;
-      }
-      gl.uniform4f(this.u.uCrop, cu0, cu1, cv0, cv1);
+      // the frontend's crop, so the preview matches the console
+      const [u0, u1, v0, v1] = cropRect(m.aspect, it.tex.w, it.tex.h);
+      gl.uniform4f(this.u.uCrop, u0, u1, v0, v1);
       gl.uniform2f(this.u.uTexSize, it.tex.w, it.tex.h);
       gl.uniform1i(this.u.uHasTex, 1);
       gl.activeTexture(gl.TEXTURE0);
