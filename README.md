@@ -1,11 +1,12 @@
 # X7 Game Scraper
 
 Cartridge and disc stickers for [X7 Game](https://github.com/MarsInsanity/X7Game)
-SD cards, from [ScreenScraper.fr](https://www.screenscraper.fr). Where it has no
-label that fits, the app cuts one out of the LaunchBox Games Database's photos
-of the cartridges, or uses box art from libretro's thumbnails, LaunchBox and
-TheGamesDB (the picture sources of
-[MainUI](https://github.com/MarsInsanity/MainUI)).
+SD cards. The app cuts the labels out of the LaunchBox Games Database's photos
+of the cartridges. Where LaunchBox has none that fits, it uses box art from
+there and from libretro's thumbnails, as
+[MainUI](https://github.com/MarsInsanity/MainUI) does, then the scans of
+[ScreenScraper.fr](https://www.screenscraper.fr). The games' names,
+descriptions and ratings always come from ScreenScraper.
 
 The X7 Game frontend shows each game as a 3D cartridge (or disc, card or
 board) with the game's label on it. X7 Game Scraper makes those labels. Put
@@ -49,8 +50,9 @@ The builds are not signed, so your system warns you the first time:
 1. Put the X7 Game SD card in your computer. The app finds its **X7DATA**
    drive on its own. If it does not, open the **Card** page and choose the
    drive (or a copy of it) with *Choose a folder…*.
-2. On the **Games** page, press **START** to scrape every game that has no
-   sticker yet. Or open a system with **A** and scrape it, or one game.
+2. On the **Games** page, press **START** and choose what to scrape: only the
+   games that have no sticker yet, or every game again. Or open a system with
+   **A** and scrape it, or one game.
 3. Eject the card and put it back in the console.
 
 A free [ScreenScraper account](https://www.screenscraper.fr/membreinscription.php)
@@ -66,7 +68,7 @@ page. The other picture sources need no account.
 | B | Esc, Backspace | Mouse back button, a click beside a panel | Back, close |
 | X | X | Right-click, a click on the game in the centre | Options |
 | Y | Y | | Stop the scrape, rescan |
-| START | Space | | Scrape the missing stickers |
+| START | Space | | Scrape the missing stickers, or every game again |
 | L / R | Q / E | The tabs | Games, Card and Settings pages |
 | L2 / R2 | Page Up / Page Down | The bar under the games | Jump by letter, or drag through the list |
 
@@ -80,6 +82,7 @@ Press **X**, right-click, or click the game in the centre to open its options:
 - **Scrape this game:** scrape it again, even if it has a sticker.
 - **Choose the match by hand:** search ScreenScraper by name and pick the
   right game. Use it when a game is not found, or when it found the wrong one.
+  Its sticker is then looked for by that game's name.
 - **Use your own picture…:** choose a PNG, JPEG, WebP, GIF or BMP file and it
   becomes the sticker: its middle, in the shape of the label. You can also
   drag a picture file from your file manager and drop it on the cartridge in
@@ -90,10 +93,10 @@ Press **X**, right-click, or click the game in the centre to open its options:
 
 | Setting | |
 |---|---|
-| Picture sources | Where stickers come from, tried in this order: **ScreenScraper** (the game's label or box, its name and details), then the free sources: **libretro thumbnails** (box fronts), the **LaunchBox** Games Database (the label, from a photo of the cartridge or disc, and box fronts) and **TheGamesDB** (box fronts). libretro and LaunchBox have title screens too, and pictures of the game being played. Each can be turned off. A free source is asked when ScreenScraper has no picture that fits the cartridge, does not know the game, or cannot be used (a build without the developer key, or ScreenScraper refused the account: then it is left out for the rest of the scrape and the free sources go on). Names and details come from ScreenScraper only. |
+| Picture sources | Where stickers come from, tried in this order: the **LaunchBox** Games Database (the label, from a photo of the cartridge or disc, and box fronts), **libretro thumbnails** (box fronts), **ScreenScraper** (scans of the label, and box fronts) and **TheGamesDB** (box fronts). All but TheGamesDB have title screens too, and pictures of the game being played. The next source is asked when the one before it has no picture that fits the cartridge. Each can be turned off. Names and details come from ScreenScraper only, whichever source the sticker is from: the app asks it about every game first, and its name for a game helps to find the game at the others. When ScreenScraper cannot be used (a build without the developer key, or it refused the account), the others go on without it. |
 | Preferred region | Which region's label and name to use when ScreenScraper has several, and which region's cartridge and box the free sources pick. The region in the file name, like `(Europe)`, comes first. |
 | Language of the details | The language of the descriptions and genres in `gamelist.xml`. |
-| Stickers | *Label, then box front* (the default) uses the label of the cartridge or disc, or the box front when there is no label that fits. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: for arcade games, ScreenScraper's label and box pictures are photos of the cabinet or flyers (from the free sources it is libretro's or LaunchBox's title screen). A vertical game's title screen is shown whole, between black bars. A home computer's game with neither label nor box gets its title screen too, cut to the label like a box front. Where the 3D model shows a screen and not a label (a Game & Watch, an Arduboy, a phone: see *Systems*), the sticker is the title screen, then a picture of the game being played, then the box front. With *Label only* no box front is used: a game without a label gets no sticker. |
+| Stickers | *Label, then box front* (the default) uses a source's label of the cartridge or disc, or its box front when it has no label that fits, before the next source is asked. *Box front, then label* looks for a box front at every source first. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: the label and box pictures of arcade games are photos of the cabinet or flyers. A vertical game's title screen is shown whole, between black bars. A home computer's game with neither label nor box gets its title screen too, cut to the label like a box front. Where the 3D model shows a screen and not a label (a Game & Watch, an Arduboy, a phone: see *Systems*), the sticker is the title screen, then a picture of the game being played, then the box front. With *Label only* no box front is used: a game without a label gets no sticker. |
 | Names already in gamelist.xml | *Keep* (the default) keeps names you set yourself. *Replace* uses ScreenScraper's names. |
 | Details in gamelist.xml | Also write the description, rating, date, developer, publisher, genre and players. |
 | Read checksums of files up to | Larger files (CD images) are matched by name and size only, which is faster. |
@@ -121,8 +124,8 @@ The label area of each 3D cartridge has a shape of its own, and few pictures
 have that shape. The app looks for one that suits it:
 - **A label** is shown whole if it can be: it is squeezed a little (12 % at
   most) before anything is cut off. When more than a third of it would be lost,
-  the app tries other regions and sources, then the box front. If none fits
-  well, it uses the one that loses the least.
+  the app tries other regions, then the box front and the next sources. If none
+  fits well, it uses the one that loses the least.
 - **Parts the 3D cartridge has itself** are left out: the black GENESIS / MEGA
   DRIVE band and the yellow 32X bar. On the long strip of a Master System
   cartridge, the title stays whole.
@@ -166,7 +169,8 @@ thumbnail. Only when nothing identifies the dump is it matched by title, which
 must be the same once case, punctuation, accents and articles are ignored:
 *Super Mario Bros.* is never taken for *Super Mario Bros. 3*, and a beta, demo
 or hack box only for a beta, demo or hack. LaunchBox and TheGamesDB are matched
-by title the same way (TheGamesDB by a disc's serial first). LaunchBox also has
+by title the same way (TheGamesDB by a disc's serial first). A game that none
+of its own names finds is looked up by ScreenScraper's. LaunchBox also has
 hacks, prototypes and other publishers' games under the titles of famous ones.
 The brackets in the file's name then decide (*Tetris (USA) (Tengen)* is not
 Nintendo's *Tetris*), its region, and how the title is spelled (*Chrono
@@ -240,13 +244,19 @@ shows as it is, so the app leaves them alone.
   file; there, rename Mega Drive ROMs to `.gen` or `.smd`.
 - LaunchBox and TheGamesDB come as whole databases (about 110 and 40 MB). They
   are downloaded when you scrape a system, once a month at most. For a single
-  game, only LaunchBox's is, the first time the app needs a label from there.
+  game, only LaunchBox's is, the first time you scrape one.
   After an update of the app that adds systems, LaunchBox's is downloaded
   once more: the app's index of it has to take them in.
-- ScreenScraper limits requests per day and per minute. The app paces itself,
-  and stops with a message when the day's quota runs out. The message says
-  how many games and which systems it did not reach (the arcade systems are
-  scraped last). *Scrape the missing stickers* later carries on from there.
+- *Every game again* also replaces the pictures you chose yourself. A game that
+  no source has a picture of keeps the sticker it has.
+- ScreenScraper limits requests per day and per minute. The app paces itself.
+  When the day's quota runs out, the other sources go on without it, and the
+  rest of the games get no names or details. Without another source, the scrape
+  stops.
+- A scrape that stops early says how many games and which systems it did not
+  reach (the arcade systems are scraped last). **START** carries on from there:
+  with *Only the missing stickers*, or after *Every game again* with *Go on
+  where it stopped*, until you close the app.
 
 ## Your data
 

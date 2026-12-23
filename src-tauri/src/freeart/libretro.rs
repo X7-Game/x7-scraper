@@ -17,7 +17,7 @@ use regex::Regex;
 use tokio::sync::OnceCell;
 
 use super::net::{dec, enc, Net};
-use super::{boxart_match, Kind};
+use super::{boxart_match, Kind, Wanted};
 
 use crate::freeart::romident;
 
@@ -640,18 +640,11 @@ impl Session {
     /// The LIBRETRO branch of MainUI's find(): each source's own names first,
     /// then all of them, then the thumbnail download. A GitHub symlink (a
     /// short text file ending in .png) is followed, up to two levels.
-    pub async fn find(
-        &self,
-        folder: &str,
-        path: &Path,
-        file_stem: &str,
-        kind: Kind,
-        prefs: &[String],
-        crc_hint: Option<&str>,
-    ) -> Result<Option<Found>, String> {
+    /// What ScreenScraper calls the game is tried by title last.
+    pub async fn find(&self, g: &Wanted<'_>, kind: Kind) -> Result<Option<Found>, String> {
         let mut err: Option<String> = None;
-        let all = self.identify(folder, path, crc_hint).await;
-        for src in sources(folder) {
+        let all = if g.picked { Vec::new() } else { self.identify(g.folder, g.path, g.crc).await };
+        for src in sources(g.folder) {
             let available = self.index(src.thumbs, kind).await;
             if self.list_failed(src.thumbs, kind, &src) && err.is_none() {
                 err = Some("libretro's lists couldn't be downloaded".to_string());
@@ -659,9 +652,16 @@ impl Session {
             let avail = available.as_ref().map(|a| a.as_ref());
             let titles = available.as_ref().map(|a| self.titles_for(src.thumbs, kind, a));
             let titles_ref = titles.as_ref().map(|t| t.as_ref());
-            let one = self.identified_for(&src, folder, path, crc_hint).await;
-            let name = boxart_match::pick(&one, file_stem, avail, prefs, titles_ref)
-                .or_else(|| boxart_match::pick(&all, file_stem, avail, prefs, titles_ref));
+            let mut name = None;
+            if !g.picked {
+                let one = self.identified_for(&src, g.folder, g.path, g.crc).await;
+                name = boxart_match::pick(&one, g.stem, avail, g.prefs, titles_ref)
+                    .or_else(|| boxart_match::pick(&all, g.stem, avail, g.prefs, titles_ref));
+            }
+            // (without the set's list any name would do)
+            if name.is_none() && avail.is_some() {
+                name = g.known.iter().find_map(|k| boxart_match::pick(&[], k, avail, g.prefs, titles_ref));
+            }
             let Some(name) = name else { continue };
             for url in thumb_urls(src.thumbs, kind, &name) {
                 match self.download_image(&url, 0).await {
@@ -827,7 +827,8 @@ mod tests {
         // (the thumbnail server has no copy of this set).
         let game = cache.join("Super Mario Bros. (World).nes");
         std::fs::write(&game, b"not a real rom").unwrap();
-        let found = s.find("nes", &game, "Super Mario Bros. (World)", Kind::Box, &[], None)
+        let g = Wanted { folder: "nes", path: &game, stem: "Super Mario Bros. (World)", crc: None, known: &[], picked: false, prefs: &[] };
+        let found = s.find(&g, Kind::Box)
             .await.unwrap().expect("find Super Mario Bros. (World)");
         assert_eq!(found.name, "Super Mario Bros. (World)");
         assert!(image::guess_format(&found.bytes).is_ok());

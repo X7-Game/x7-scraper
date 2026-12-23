@@ -138,6 +138,33 @@ export function arrow(cx: number, cy: number, dir: -1 | 1, act: string): string 
   );
 }
 
+/**
+ * The page's pieces, each in an element of its own, the later ones on top.
+ * A piece is written again only when it changed: writing it makes new
+ * elements, and the progress of a scrape, many times a second, must not take
+ * away the button the mouse is on.
+ */
+export class Layers<Name extends string> {
+  private els = new Map<Name, HTMLElement>();
+  private html = new Map<Name, string>();
+
+  /** looks: the pieces that are only looked at. The mouse goes through them */
+  constructor(root: HTMLElement, names: readonly Name[], looks: readonly Name[]) {
+    for (const n of names) {
+      const el = document.createElement("div");
+      el.className = looks.includes(n) ? "layer look" : "layer";
+      root.append(el);
+      this.els.set(n, el);
+    }
+  }
+
+  set(name: Name, html: string) {
+    if (this.html.get(name) === html) return;
+    this.html.set(name, html);
+    this.els.get(name)!.innerHTML = html;
+  }
+}
+
 /** the lines of s, broken between words to fit maxw */
 export function wrap(size: Size, maxw: number, s: string): string[] {
   const out: string[] = [];

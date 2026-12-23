@@ -146,9 +146,16 @@ fn sign_out(state: State<'_, AppState>) -> Result<SettingsView, String> {
     Ok(s.view())
 }
 
+/// Work that waits for a disk. A command that is no async fn runs on the
+/// window's own thread: an SD card that is busy, as it is while a scrape
+/// reads and writes it, would hold the mouse and the keys up.
+async fn off_the_window<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-fn list_cards() -> Vec<card::Card> {
-    card::detect()
+async fn list_cards() -> Result<Vec<card::Card>, String> {
+    off_the_window(card::detect).await
 }
 
 #[derive(Serialize)]
@@ -161,19 +168,18 @@ struct CardView {
 /// Open a card (or a folder the user picked): its systems with games.
 #[tauri::command]
 async fn open_card(state: State<'_, AppState>, path: String) -> Result<CardView, String> {
-    let root = card::root_of(Path::new(&path))
-        .or_else(|| {
+    let (root, c, systems) = off_the_window(move || {
+        let root = card::root_of(Path::new(&path)).or_else(|| {
             // a fresh X7DATA without roms/ yet is still the card
             card::detect()
                 .into_iter()
                 .find(|c| Path::new(&c.path) == Path::new(&path))
                 .map(|c| PathBuf::from(c.path))
-        })
-        .ok_or_else(|| "That folder is not an X7 Game card: it has no roms folder".to_string())?;
-    let r2 = root.clone();
-    let (c, systems) = tauri::async_runtime::spawn_blocking(move || (card::describe(&r2), card::systems(&r2)))
-        .await
-        .map_err(|e| e.to_string())?;
+        })?;
+        Some((root.clone(), card::describe(&root), card::systems(&root)))
+    })
+    .await?
+    .ok_or_else(|| "That folder is not an X7 Game card: it has no roms folder".to_string())?;
     {
         let mut s = state.settings.lock().unwrap();
         s.last_card = Some(root.to_string_lossy().into_owned());
@@ -188,9 +194,7 @@ async fn list_games(path: String, folder: String) -> Result<Vec<scan::Game>, Str
         return Err("unknown system".into());
     }
     let dir = Path::new(&path).join("roms").join(&folder);
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&dir))
-        .await
-        .map_err(|e| e.to_string())
+    off_the_window(move || scan::scan(&dir)).await
 }
 
 fn label_file(path: &str, folder: &str, key: &str) -> Result<PathBuf, String> {
@@ -204,13 +208,14 @@ fn label_file(path: &str, folder: &str, key: &str) -> Result<PathBuf, String> {
 /// cart that is a picture and has no label file: that picture as a label,
 /// as the console shows it.
 #[tauri::command]
-fn read_label(path: String, folder: String, key: String) -> Result<Option<String>, String> {
+async fn read_label(path: String, folder: String, key: String) -> Result<Option<String>, String> {
     let p = label_file(&path, &folder, &key)?;
-    let b64 = |d: Vec<u8>| Some(base64::engine::general_purpose::STANDARD.encode(d));
-    match std::fs::read(&p) {
-        Ok(d) if label::valid_bytes(&d) => Ok(b64(d)),
-        _ => Ok(own_picture(&path, &folder, &key).and_then(b64)),
-    }
+    off_the_window(move || {
+        let data = std::fs::read(&p).ok().filter(|d| label::valid_bytes(d));
+        let data = data.or_else(|| own_picture(&path, &folder, &key));
+        data.map(|d| base64::engine::general_purpose::STANDARD.encode(d))
+    })
+    .await
 }
 
 /// The picture a game file is of itself (a PICO-8 cart, name.p8.png), as a
@@ -230,9 +235,9 @@ fn own_picture(path: &str, folder: &str, key: &str) -> Option<Vec<u8>> {
 }
 
 #[tauri::command]
-fn remove_label(path: String, folder: String, key: String) -> Result<(), String> {
+async fn remove_label(path: String, folder: String, key: String) -> Result<(), String> {
     let p = label_file(&path, &folder, &key)?;
-    match std::fs::remove_file(&p) {
+    match off_the_window(move || std::fs::remove_file(&p)).await? {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("The sticker could not be removed: {e}")),
@@ -271,30 +276,31 @@ fn make_custom_label(dest: &Path, sys: &systems::System, src: &Path) -> Result<V
 async fn set_custom_label(path: String, folder: String, key: String, image: String) -> Result<String, String> {
     let dest = label_file(&path, &folder, &key)?;
     let sys = systems::by_folder(&folder).ok_or("unknown system")?;
-    tauri::async_runtime::spawn_blocking(move || make_custom_label(&dest, sys, Path::new(&image)))
-        .await
-        .map_err(|e| e.to_string())?
+    off_the_window(move || make_custom_label(&dest, sys, Path::new(&image)))
+        .await?
         .map(|d| base64::engine::general_purpose::STANDARD.encode(d))
 }
 
 #[tauri::command]
-fn start_scrape(
+async fn start_scrape(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     path: String,
     request: scrape::ScrapeRequest,
 ) -> Result<(), String> {
+    let root = off_the_window(move || card::root_of(Path::new(&path)))
+        .await?
+        .ok_or("The card is not there any more")?;
     let mut job = state.job.lock().unwrap();
     if job.as_ref().is_some_and(|c| !c.load(Ordering::SeqCst)) {
         return Err("A scrape is running already".into());
     }
-    let root = card::root_of(Path::new(&path)).ok_or("The card is not there any more")?;
     let settings = state.settings();
     // ScreenScraper when it is on and this build has its developer key;
     // the free sources work without one
     let use_ss = settings.sources.iter().any(|s| s == "ss");
     let free_on = settings.sources.iter().any(|s| s != "ss");
-    let client = if use_ss && ss::DevKey::from_build().is_some() { Some(state.client(None)?) } else { None };
+    let mut client = if use_ss && ss::DevKey::from_build().is_some() { Some(state.client(None)?) } else { None };
     if client.is_none() && !free_on {
         return Err(if use_ss {
             no_dev_key()
@@ -303,6 +309,9 @@ fn start_scrape(
         });
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(c) = &mut client {
+        c.stop_with(cancel.clone());
+    }
     *job = Some(cancel.clone());
     let cache = state.cache_dir.clone();
     let app2 = app.clone();

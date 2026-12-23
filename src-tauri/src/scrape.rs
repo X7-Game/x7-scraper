@@ -2,14 +2,15 @@
 //! A scrape: for each game, find it on ScreenScraper (by checksums, then by
 //! name) and collect its name and details, then look for a picture that
 //! suits the system's 3D cartridge and turn it into
-//! roms/<system>/media/x7/<key>.x7l (fit). With the default setting that is
-//! ScreenScraper's scan of the label, else the label on LaunchBox's photo of
-//! the cartridge, else the box front of ScreenScraper or, when it has none,
-//! does not know the game or cannot be used, of the free sources:
-//! libretro's thumbnails, LaunchBox and TheGamesDB, the ones MainUI uses
-//! (freeart). The arcade boards get the title screen. When a system's games
-//! are done, their details are merged into its gamelist.xml. The window
-//! follows along through events:
+//! roms/<system>/media/x7/<key>.x7l (fit). The sources are gone through in
+//! the order of [freeart::SOURCES]. With the default setting that is: the
+//! label on LaunchBox's photo of the cartridge, else its box front; the box
+//! front of libretro's thumbnails; ScreenScraper's scan of the label, else
+//! its box front; TheGamesDB's box front (plan). The free sources are the
+//! ones MainUI uses (freeart), and go on without ScreenScraper. The arcade
+//! boards get the title screen. When a system's games are done, their
+//! details are merged into its gamelist.xml. The window follows along
+//! through events:
 //!
 //!   scrape-started   { total }
 //!   scrape-status    { message }   (getting ready: database downloads)
@@ -17,7 +18,7 @@
 //!                      byName, message, label }
 //!   scrape-finished  { found, noPicture, notFound, errors, skipped, total,
 //!                      cancelled, message, warnings, left, leftSystems,
-//!                      bySource }
+//!                      next, bySource }
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 use crate::fit::{self, Shows, Sticker};
-use crate::freeart::{self, boxart_match, FreeArt, Kind};
+use crate::freeart::{self, boxart_match, FreeArt, Kind, Wanted};
 use crate::gamelist::{self, GameMeta, WriteOptions};
 use crate::hash::{self, RomInfo};
 use crate::regions;
@@ -38,6 +39,13 @@ use crate::scan::{self, Game};
 use crate::settings::Settings;
 use crate::ss::{self, Client, SsError};
 use crate::systems::{self, Face, System};
+
+/// A game of the card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameId {
+    pub folder: String,
+    pub key: String,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +60,9 @@ pub struct ScrapeRequest {
     pub missing_only: bool,
     /// a match the user picked: this ScreenScraper id for the one game
     pub game_id: Option<String>,
+    /// go on at this game: the ones before it were done by a scrape that was
+    /// stopped ([Finished::next])
+    pub from: Option<GameId>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,13 +100,34 @@ pub struct Finished {
     /// stopped early: the games not reached, and their systems' names
     pub left: usize,
     pub left_systems: Vec<String>,
+    /// the first game not reached
+    pub next: Option<GameId>,
     /// the stickers made, by source (its name), in the sources' order
     pub by_source: Vec<(String, usize)>,
 }
 
 struct Task {
+    /// its place in the scrape
+    n: usize,
     folder: String,
     game: Game,
+}
+
+impl Finished {
+    /// stopped early: these games were not reached
+    fn leave(&mut self, left: &[&Task]) {
+        self.left = left.len();
+        self.next = left
+            .iter()
+            .min_by_key(|t| t.n)
+            .map(|t| GameId { folder: t.folder.clone(), key: t.game.key.clone() });
+        for t in left {
+            let name = systems::by_folder(&t.folder).map_or(t.folder.as_str(), |s| s.name).to_string();
+            if !self.left_systems.contains(&name) {
+                self.left_systems.push(name);
+            }
+        }
+    }
 }
 
 enum Outcome {
@@ -177,6 +209,36 @@ enum Want {
     Title,
     /// a picture of the game being played, for want of a title screen
     Play,
+}
+
+/// What to look for and at which source, one after the other: the first
+/// picture that suits the cartridge is the sticker.
+fn plan(setting: &str, sys: &System) -> Vec<(Want, &'static str)> {
+    let has = |source: &str, want: Want| match want {
+        Want::Label => source == freeart::MEDIA_SOURCE || source == "ss",
+        Want::Box => true,
+        // a cartridge system's title screen (neogeo's) is ScreenScraper's
+        // only: LaunchBox's index has none for it
+        Want::Title | Want::Play if matches!(sys.face, Face::Label | Face::Own) => source == "ss",
+        Want::Title | Want::Play => source != "thegamesdb",
+    };
+    let mut out = Vec::new();
+    // each of these kinds at the first source, then at the next
+    let mut look = |kinds: &[Want]| {
+        for (source, _) in freeart::SOURCES {
+            out.extend(kinds.iter().filter(|k| has(source, **k)).map(|k| (*k, *source)));
+        }
+    };
+    match wants(setting, sys).as_slice() {
+        // the source comes before the kind: LaunchBox's box front before
+        // another source's label
+        [Want::Label, Want::Box, rest @ ..] => {
+            look(&[Want::Label, Want::Box]);
+            rest.iter().for_each(|k| look(&[*k]));
+        }
+        kinds => kinds.iter().for_each(|k| look(&[*k])),
+    }
+    out
 }
 
 /// How many pictures of a label a source is asked for, in the hope of one
@@ -389,6 +451,91 @@ fn write_sticker(ctx: &Ctx, t: &Task, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("writing the sticker to the card: {e}"))
 }
 
+/// ScreenScraper's pictures of the game `j`. Ok(true): one suits the
+/// cartridge, nothing more to look for; Err: ScreenScraper refused the
+/// account (the whole scrape).
+async fn from_ss(
+    ctx: &Ctx,
+    j: &Value,
+    want: Want,
+    sys: &'static System,
+    order: &[String],
+    pick: &mut Pick,
+) -> Result<bool, String> {
+    for url in ss_pictures(j, want, sys, order).iter().take(TRIES) {
+        // (refused while this game was looked at)
+        let Some(client) = ctx.ss() else { break };
+        let bytes = match client.download(url).await {
+            Ok(Some(b)) => b,
+            Ok(None) => continue,
+            Err(SsError::Fatal(why)) => {
+                ctx.ss_refused(why)?;
+                break;
+            }
+            Err(_) => continue,
+        };
+        if let Some(s) = make(bytes, sys, shows_as(want, sys)).await {
+            if pick.offer(want, s, "ss") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A free source's pictures of the game. True: one suits the cartridge.
+/// `err` gets the first trouble with the network.
+async fn from_free(
+    ctx: &Ctx,
+    source: &'static str,
+    g: &Wanted<'_>,
+    want: Want,
+    sys: &'static System,
+    pick: &mut Pick,
+    err: &mut Option<String>,
+) -> bool {
+    let kind = match want {
+        Want::Label => {
+            let say = |m: String| {
+                let _ = ctx.app.emit("scrape-status", serde_json::json!({ "message": m }));
+            };
+            if let Some(w) = ctx.free.get_photos(g.folder, &say, &ctx.cancel).await {
+                ctx.result.lock().unwrap().warnings.push(w);
+            }
+            for url in ctx.free.media(g).await.iter().take(TRIES) {
+                match ctx.free.get(url).await {
+                    Ok(Some(b)) => {
+                        if let Some(s) = make(b, sys, Shows::Media).await {
+                            if pick.offer(want, s, source) {
+                                return true;
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        err.get_or_insert(e);
+                    }
+                }
+            }
+            return false;
+        }
+        Want::Box => Kind::Box,
+        Want::Title => Kind::Title,
+        Want::Play => Kind::Play,
+    };
+    match ctx.free.find(source, g, kind).await {
+        Ok(Some(b)) => match make(b, sys, shows_as(want, sys)).await {
+            Some(s) => pick.offer(want, s, source),
+            None => false,
+        },
+        Ok(None) => false,
+        Err(e) => {
+            err.get_or_insert(e);
+            false
+        }
+    }
+}
+
 async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
     let Some(sys) = systems::by_folder(&t.folder) else {
         return Ok(Outcome::Error("unknown system".into()));
@@ -453,89 +600,23 @@ async fn process(ctx: &Ctx, t: &Task) -> Result<Outcome, String> {
         });
     }
 
-    // 2. the picture. The free sources are left out for a match the user
-    // picked by hand: they match by the file's own name and checksum, which
-    // is what the pick was meant to override
-    let free = ctx.game_id.is_none() && ctx.free.supports(&t.folder);
+    // 2. the picture
     let path = ctx.card.join("roms").join(&t.folder).join(&t.game.rel);
     let stem = file_stem(&t.game);
     let prefs = boxart_match::region_prefs(&regions::order(&[], &ctx.settings.region));
+    let known = found.as_ref().map(|j| ss::game_names(j, &order)).unwrap_or_default();
+    let g = Wanted { folder: &t.folder, path: &path, stem: &stem, crc: crc.as_deref(), known: &known, picked: ctx.game_id.is_some(), prefs: &prefs };
     let mut pick = Pick::default();
-    for want in wants(&ctx.settings.sticker, sys) {
+    for (want, source) in plan(&ctx.settings.sticker, sys) {
+        // the title screen of a cartridge or disk: for want of anything else
         if want == Want::Title && pick.0.is_some() {
             break;
         }
-        let shows = shows_as(want, sys);
-        let mut enough = false;
-        if let (Some(client), Some(j)) = (ctx.ss(), &found) {
-            for url in ss_pictures(j, want, sys, &order).iter().take(TRIES) {
-                let bytes = match client.download(url).await {
-                    Ok(Some(b)) => b,
-                    Ok(None) => continue,
-                    Err(SsError::Fatal(why)) => {
-                        ctx.ss_refused(why)?;
-                        break;
-                    }
-                    Err(_) => continue,
-                };
-                if let Some(s) = make(bytes, sys, shows).await {
-                    enough = pick.offer(want, s, "ss");
-                    if enough {
-                        break;
-                    }
-                }
-            }
-        }
-        if !enough && free {
-            match want {
-                Want::Label => {
-                    let say = |m: String| {
-                        let _ = ctx.app.emit("scrape-status", serde_json::json!({ "message": m }));
-                    };
-                    if let Some(w) = ctx.free.get_photos(&t.folder, &say, &ctx.cancel).await {
-                        ctx.result.lock().unwrap().warnings.push(w);
-                    }
-                    let urls = ctx.free.media(&t.folder, &path, &stem, &prefs, crc.as_deref()).await;
-                    for url in urls.iter().take(TRIES) {
-                        match ctx.free.get(url).await {
-                            Ok(Some(b)) => {
-                                if let Some(s) = make(b, sys, Shows::Media).await {
-                                    enough = pick.offer(want, s, freeart::MEDIA_SOURCE);
-                                    if enough {
-                                        break;
-                                    }
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => {
-                                err.get_or_insert(e);
-                            }
-                        }
-                    }
-                }
-                // a cartridge system's title screen (neogeo) is
-                // ScreenScraper's only: the free sources keep none for it
-                Want::Title | Want::Play if sys.face == Face::Label || sys.face == Face::Own => {}
-                Want::Box | Want::Title | Want::Play => {
-                    let kind = match want {
-                        Want::Box => Kind::Box,
-                        Want::Title => Kind::Title,
-                        _ => Kind::Play,
-                    };
-                    match ctx.free.find(&t.folder, &path, &stem, kind, &prefs, crc.as_deref()).await {
-                        Ok(Some(art)) => {
-                            if let Some(s) = make(art.bytes, sys, shows).await {
-                                enough = pick.offer(want, s, art.source);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            err.get_or_insert(e);
-                        }
-                    }
-                }
-            }
-        }
+        let enough = match (source, &found) {
+            ("ss", Some(j)) => from_ss(ctx, j, want, sys, &order, &mut pick).await?,
+            ("ss", None) => false,
+            _ => ctx.free.has(source, &t.folder) && from_free(ctx, source, &g, want, sys, &mut pick, &mut err).await,
+        };
         if enough {
             break;
         }
@@ -668,9 +749,10 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize, usiz
     } else {
         req.folders.clone()
     };
-    let mut out = Vec::new();
+    let mut out: Vec<Task> = Vec::new();
     let mut skipped = 0;
     let mut own = 0;
+    let mut n = 0;
     for f in folders {
         if systems::by_folder(&f).is_none() {
             continue;
@@ -694,7 +776,14 @@ fn tasks(card: &std::path::Path, req: &ScrapeRequest) -> (Vec<Task>, usize, usiz
                 skipped += 1;
                 continue;
             }
-            out.push(Task { folder: f.clone(), game: g });
+            out.push(Task { n, folder: f.clone(), game: g });
+            n += 1;
+        }
+    }
+    // going on: a game that is gone since then starts it all over
+    if let Some(from) = &req.from {
+        if let Some(i) = out.iter().position(|t| t.folder == from.folder && t.game.key == from.key) {
+            out.drain(..i);
         }
     }
     (out, skipped, own)
@@ -784,8 +873,15 @@ pub async fn run(
     folders.dedup();
     if !free.is_empty() {
         let app2 = app.clone();
+        // (a download tells of every piece that comes in: said when it reads
+        // differently)
+        let last = Mutex::new(String::new());
         let say = move |m: String| {
-            let _ = app2.emit("scrape-status", serde_json::json!({ "message": m }));
+            let mut last = last.lock().unwrap();
+            if *last != m {
+                let _ = app2.emit("scrape-status", serde_json::json!({ "message": m }));
+                *last = m;
+            }
         };
         // the LaunchBox and TheGamesDB downloads (100 MB and more) only for
         // a scrape of whole systems; one game uses what is there already, and
@@ -795,13 +891,7 @@ pub async fn run(
         fin.warnings.extend(w);
         if cancel.load(Ordering::SeqCst) {
             fin.cancelled = true;
-            fin.left = total;
-            for t in &list {
-                let n = systems::by_folder(&t.folder).map_or(t.folder.as_str(), |s| s.name).to_string();
-                if !fin.left_systems.contains(&n) {
-                    fin.left_systems.push(n);
-                }
-            }
+            fin.leave(&list.iter().collect::<Vec<_>>());
             return finish(&app, fin);
         }
     }
@@ -857,16 +947,7 @@ pub async fn run(
             .collect();
     }
     // stopped early: what was not reached (the systems in scrape order)
-    {
-        let queue = ctx.queue.lock().unwrap();
-        fin.left = queue.len();
-        for t in queue.iter() {
-            let name = systems::by_folder(&t.folder).map_or(t.folder.as_str(), |s| s.name).to_string();
-            if !fin.left_systems.contains(&name) {
-                fin.left_systems.push(name);
-            }
-        }
-    }
+    fin.leave(&ctx.queue.lock().unwrap().iter().collect::<Vec<_>>());
     if let Some(m) = ctx.fatal.lock().unwrap().clone() {
         fin.message = Some(m);
     }
@@ -921,6 +1002,33 @@ mod tests {
     }
 
     #[test]
+    fn source_order() {
+        use Want::*;
+        let of = |setting: &str, f: &str| plan(setting, systems::by_folder(f).unwrap());
+        // LaunchBox first, then libretro, then ScreenScraper: a source's
+        // label, else its box front, before the next source is asked
+        let cart = [(Label, "launchbox"), (Box, "launchbox"), (Box, "libretro"), (Label, "ss"), (Box, "ss"), (Box, "thegamesdb")];
+        assert_eq!(of("label-box", "nes"), cart);
+        assert_eq!(of("label", "nes"), [(Label, "launchbox"), (Label, "ss")]);
+        // a box front from anywhere before any label
+        assert_eq!(
+            of("box-label", "nes"),
+            [(Box, "launchbox"), (Box, "libretro"), (Box, "ss"), (Box, "thegamesdb"), (Label, "launchbox"), (Label, "ss")]
+        );
+        // for want of both, the title screen: neogeo's from ScreenScraper
+        assert_eq!(of("label-box", "neogeo")[..6], cart);
+        assert_eq!(of("label-box", "neogeo")[6..], [(Title, "ss")]);
+        let titles = [(Title, "launchbox"), (Title, "libretro"), (Title, "ss")];
+        assert_eq!(of("label-box", "c64")[6..], titles);
+        assert_eq!(of("label-box", "mame"), titles);
+        // a screen: every source's title screen before any other picture
+        let gw = of("label-box", "gw");
+        assert_eq!(gw[..3], titles);
+        assert_eq!(gw[3..6], [(Play, "launchbox"), (Play, "libretro"), (Play, "ss")]);
+        assert_eq!(gw[6..], [(Box, "launchbox"), (Box, "libretro"), (Box, "ss"), (Box, "thegamesdb")]);
+    }
+
+    #[test]
     fn what_a_scrape_leaves_out() {
         use std::fs;
         let card = std::env::temp_dir().join(format!("x7tasks-{}", std::process::id()));
@@ -937,7 +1045,7 @@ mod tests {
         let mut sticker = b"X7L1".to_vec();
         sticker.extend([1, 0, 1, 0, 0, 0]);
         fs::write(scan::label_path(&roms.join("nes"), "Has one.nes"), sticker).unwrap();
-        let req = |missing_only| ScrapeRequest { folders: vec![], keys: None, missing_only, game_id: None };
+        let req = |missing_only| ScrapeRequest { folders: vec![], keys: None, missing_only, game_id: None, from: None };
         let keys = |t: &[Task]| t.iter().map(|t| format!("{}/{}", t.folder, t.game.key)).collect::<Vec<_>>();
         // the missing stickers only: the game that has one is left out, and
         // so is the cart that is its own picture, counted apart
@@ -946,8 +1054,24 @@ mod tests {
         assert_eq!((skipped, own), (1, 1));
         // every game: the cart too, for its name and details
         let (list, skipped, own) = tasks(&card, &req(false));
-        assert_eq!(list.len(), 4);
+        assert_eq!(keys(&list), ["nes/Has none.nes", "nes/Has one.nes", "pico8/celeste.p8.png", "pico8/Jelpi (demo).p8"]);
         assert_eq!((skipped, own), (0, 0));
+        // stopped with the games of two workers given back: the next scrape
+        // goes on at the first of them
+        let mut fin = Finished::default();
+        fin.leave(&[&list[2], &list[1], &list[3]]);
+        assert_eq!((fin.left, fin.left_systems.len()), (3, 2));
+        let next = GameId { folder: "nes".into(), key: "Has one.nes".into() };
+        assert_eq!(fin.next.as_ref(), Some(&next));
+        let (rest, ..) = tasks(&card, &ScrapeRequest { from: fin.next, ..req(false) });
+        assert_eq!(keys(&rest), keys(&list[1..]));
+        // that game is gone from the card: all of them
+        let gone = Some(GameId { key: "Gone.nes".into(), ..next });
+        assert_eq!(tasks(&card, &ScrapeRequest { from: gone, ..req(false) }).0.len(), 4);
+        // nothing left
+        let mut fin = Finished::default();
+        fin.leave(&[]);
+        assert!(fin.left == 0 && fin.next.is_none());
         let _ = fs::remove_dir_all(&card);
     }
 

@@ -6,12 +6,14 @@
 //! Request URLs carry the developer and user passwords, so no URL is ever
 //! put into an error message or a log.
 
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::freeart::net::until_stopped;
 use crate::hash::RomInfo;
 
 const API: &str = "https://api.screenscraper.fr/api2/";
@@ -84,6 +86,8 @@ pub struct Client {
     user: Option<(String, String)>,
     next_slot: Mutex<Instant>,
     interval: Mutex<Duration>,
+    /// the scrape's stop: a request in flight is dropped when it is set
+    stop: Option<Arc<AtomicBool>>,
 }
 
 /// the numbers of the API come as strings or numbers
@@ -279,7 +283,14 @@ impl Client {
             user,
             next_slot: Mutex::new(Instant::now()),
             interval: Mutex::new(Duration::from_millis(1200)),
+            stop: None,
         })
+    }
+
+    /// The requests end as soon as `stop` is set: ScreenScraper can take a
+    /// minute to answer, with the retries more.
+    pub fn stop_with(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
     }
 
     /// A user is signed in: ssuserInfos needs one (without, ScreenScraper
@@ -328,6 +339,13 @@ impl Client {
     /// one API call: the parsed JSON, retried on busy servers and network
     /// trouble
     async fn call(&self, endpoint: &str, extra: Vec<(&'static str, String)>) -> Result<Value, SsError> {
+        tokio::select! {
+            r = self.call_inner(endpoint, extra) => r,
+            _ = until_stopped(self.stop.as_deref()) => Err(SsError::Other("stopped".into())),
+        }
+    }
+
+    async fn call_inner(&self, endpoint: &str, extra: Vec<(&'static str, String)>) -> Result<Value, SsError> {
         let mut params = self.base_params();
         params.extend(extra);
         let mut last = String::new();
@@ -463,6 +481,13 @@ impl Client {
 
     /// A media file (the picture), or None when ScreenScraper has none.
     pub async fn download(&self, url: &str) -> Result<Option<Vec<u8>>, SsError> {
+        tokio::select! {
+            r = self.download_inner(url) => r,
+            _ = until_stopped(self.stop.as_deref()) => Err(SsError::Other("stopped".into())),
+        }
+    }
+
+    async fn download_inner(&self, url: &str) -> Result<Option<Vec<u8>>, SsError> {
         let sep = if url.contains('?') { '&' } else { '?' };
         let url = format!("{url}{sep}maxwidth=480&maxheight=480&outputformat=png");
         let mut last = String::new();
@@ -536,6 +561,21 @@ fn arr(v: &Value) -> Vec<Value> {
 
 pub fn game_id(j: &Value) -> String {
     text(&j["id"])
+}
+
+/// Everything ScreenScraper calls the game, once each: the names of the
+/// regions in `order` first.
+pub fn game_names(j: &Value, order: &[String]) -> Vec<String> {
+    let noms = arr(&j["noms"]);
+    let first = order.iter().flat_map(|r| noms.iter().filter(move |v| text(&v["region"]) == *r));
+    let mut out: Vec<String> = Vec::new();
+    for v in first.chain(noms.iter()) {
+        let n = clean(&text(&v["text"]));
+        if !n.is_empty() && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 pub fn game_name(j: &Value, order: &[String]) -> Option<String> {
@@ -695,6 +735,8 @@ mod tests {
         let j = sample();
         let order = crate::regions::order(&["us".into()], "eu");
         assert_eq!(game_name(&j, &order).unwrap(), "Sonic The Hedgehog");
+        assert_eq!(game_names(&j, &order), ["Sonic The Hedgehog", "ソニック"]);
+        assert_eq!(game_names(&j, &["jp".to_string()])[0], "ソニック");
         assert_eq!(game_desc(&j, "fr").unwrap(), "Le hérisson");
         assert_eq!(game_desc(&j, "de").unwrap(), "The hedgehog");
         assert_eq!(game_date(&j, &order).unwrap(), "19910623T000000");

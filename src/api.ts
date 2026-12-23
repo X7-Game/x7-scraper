@@ -93,11 +93,20 @@ export interface SearchHit {
   system: string;
 }
 
+/** a game of the card: its system's folder and its key there */
+export interface GameId {
+  folder: string;
+  key: string;
+}
+
 export interface ScrapeRequest {
+  /** the systems; none: every system of the card */
   folders: string[];
   keys?: string[];
   missingOnly: boolean;
   gameId?: string;
+  /** go on at this game (Finished.next of a scrape that was stopped) */
+  from?: GameId | null;
 }
 
 export interface Progress {
@@ -129,6 +138,8 @@ export interface Finished {
   /** stopped early: the games not reached, and their systems */
   left: number;
   leftSystems: string[];
+  /** the first of them */
+  next: GameId | null;
   /** the stickers made, by source: [name, count] */
   bySource: [string, number][];
 }

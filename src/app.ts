@@ -13,7 +13,9 @@ import {
   type CardView,
   type Finished,
   type Game,
+  type GameId,
   type Progress,
+  type ScrapeRequest,
   type SearchHit,
   type Settings,
   type SystemView,
@@ -31,6 +33,8 @@ type GState = "home" | "toGame" | "game" | "toHome";
 
 type Panel =
   | { kind: "options"; home: boolean; sel: number }
+  // what START scrapes: the whole card (home), or the open system
+  | { kind: "scrape"; home: boolean; sel: number }
   | { kind: "remove"; sel: number }
   | { kind: "sources"; sel: number }
   // focus: 0, 1 the fields, 2.. the rows; field: the field typing goes to
@@ -56,7 +60,15 @@ interface Job {
   folder: string;
   /** getting ready (the databases' downloads), until the first game */
   status?: string;
+  /** STOP was pressed */
+  stopping?: boolean;
 }
+
+/** the page's pieces, from the bottom up, and those that are only looked at */
+const LAYERS = ["head", "text", "page", "panel", "job", "drag", "toast", "hints"] as const;
+const LOOKS = ["text", "job", "drag", "toast"] as const;
+
+const READING = "Reading the card…";
 
 const PAGES: Page[] = ["games", "card", "settings"];
 const PAGE_NAMES: Record<Page, string> = { games: "Games", card: "Card", settings: "Settings" };
@@ -69,6 +81,19 @@ const STICKERS: [Settings["sticker"], string][] = [
 const HASH_LIMITS = [32, 64, 128, 256, 512, 1024, 4096];
 /** the interface sizes (percent of 640x480; 0: fit the window) */
 const UI_SCALES = [100, 125, 150, 175, 200, 0];
+
+/** a system that takes longer than this to open says so */
+const OPENING_MS = 250;
+
+/** the button hints: [button, what it does] */
+type Hints = [string, string][];
+
+/** a page's hints while a scrape runs: Y stops it (once), START can't start another */
+function whileScraping(hints: Hints, stopping: boolean): Hints {
+  if (!hints.length) return hints; // between two pages
+  const rest = hints.filter(([b]) => b !== "START" && b !== "Y");
+  return stopping ? rest : [["Y", "STOP"], ...rest];
+}
 
 const clamp01 = (f: number) => Math.min(1, Math.max(0, f));
 const easeIn = (f: number) => clamp01(f) ** 2;
@@ -106,7 +131,7 @@ export class App {
   private r: R3D;
   private labels: Labels;
   private input: Input;
-  private ui: HTMLElement;
+  private layers: U.Layers<(typeof LAYERS)[number]>;
   private dirty = true;
   private last = performance.now();
   private lastInput = 0;
@@ -137,6 +162,9 @@ export class App {
   private floatA = 0;
   private floatT = 0;
   private panel: Panel | null = null;
+  /** a scrape's message, waiting for the open panel to be closed */
+  private waiting: Panel | null = null;
+  private messageAt = 0;
   private cardSel = 0;
   private setSel = 0;
   private toast = "";
@@ -144,9 +172,21 @@ export class App {
   private badge = "";
   private badgeUntil = 0;
   private job: Job | null = null;
+  /** what the scrape was asked for */
+  private asked: ScrapeRequest | null = null;
+  /** "Every game again", stopped before its end: where to go on */
+  private goOn: { card: string; folders: string[]; from: GameId; left: number } | null = null;
   /** a file dragged over the window: may it be dropped, is it over the cartridge */
   private drag: { ok: boolean; over: boolean } | null = null;
+  /** a card is being opened, and how many were: the last one asked for counts */
   private loading = false;
+  private opened = 0;
+  /** the cards are being looked for; they were, once */
+  private listing = false;
+  private looked = false;
+  /** the system that is being opened (its games are being read), and since when */
+  private opening = "";
+  private openingAt = 0;
   private homeCams = new Map<string, Cam>();
   // the mouse: its controls show after it moves, and hide on a key or pad
   private stage: HTMLElement;
@@ -154,22 +194,24 @@ export class App {
   private lastXY: [number, number] = [-1, -1];
   private scrub: { x0: number; x1: number } | null = null;
   private scrubbing = false;
+  /** the button the mouse was pressed on, where it was, and over what */
+  private down: { act: string; box: DOMRect; place: unknown[] } | null = null;
   private typingFor: Panel | null = null;
   private zoomAt = 0;
   private gameCams = new Map<string, Cam>();
 
   constructor() {
     const canvas = document.getElementById("lo") as HTMLCanvasElement;
-    this.ui = document.getElementById("ui")!;
+    this.layers = new U.Layers(document.getElementById("ui")!, LAYERS, LOOKS);
     this.r = new R3D(canvas);
     this.labels = new Labels(this.r);
     const stage = document.getElementById("stage")!;
     this.stage = stage;
     this.input = new Input((b, src) => this.press(b, src), stage);
-    this.ui.addEventListener("click", (e) => this.click(e));
     stage.addEventListener("mousemove", (e) => this.mouseMove(e));
     stage.addEventListener("mousedown", (e) => this.mouseDown(e));
-    window.addEventListener("mouseup", () => (this.scrubbing = false));
+    window.addEventListener("mouseup", (e) => this.mouseUp(e));
+    window.addEventListener("blur", () => (this.down = null));
     stage.addEventListener("contextmenu", () => this.rightClick());
     window.addEventListener("resize", () => this.fitStage());
     window.addEventListener("keydown", (e) => {
@@ -198,7 +240,8 @@ export class App {
     await onScrape({
       started: (t) => this.onStarted(t),
       status: (m) => {
-        if (this.job) this.job.status = m;
+        if (!this.job || this.job.status === m) return;
+        this.job.status = m;
         this.dirty = true;
       },
       progress: (p) => this.onProgress(p),
@@ -220,10 +263,11 @@ export class App {
       this.say(errText(e));
     }
     this.fitStage();
-    await this.refreshCards(true);
-    this.refreshAccount();
-    window.setInterval(() => this.refreshCards(false), 3000);
+    // the window is there before a slow card has been read
     requestAnimationFrame((t) => this.frame(t));
+    this.refreshAccount();
+    await this.refreshCards(true);
+    window.setInterval(() => this.refreshCards(false), 3000);
   }
 
   /**
@@ -299,12 +343,30 @@ export class App {
 
   // ------------------------------------------------------------ the data
 
+  /** says what is going on for as long as it takes */
+  private async during<T>(what: string, done: Promise<T>): Promise<T> {
+    this.say(what, 600_000);
+    try {
+      return await done;
+    } finally {
+      if (this.toast === what) this.toast = "";
+      this.dirty = true;
+    }
+  }
+
   private async refreshCards(first: boolean) {
+    // a slow card reader: one look at a time
+    if (this.listing) return;
+    this.listing = true;
     let cards: Card[];
     try {
       cards = await api.listCards();
     } catch {
       return;
+    } finally {
+      this.listing = false;
+      this.looked = true;
+      this.dirty ||= first;
     }
     const changed = JSON.stringify(cards.map((c) => c.path)) !== JSON.stringify(this.cards.map((c) => c.path));
     this.cards = cards;
@@ -324,6 +386,7 @@ export class App {
 
   private closeCard() {
     this.card = null;
+    this.opening = "";
     this.systems = [];
     this.games = [];
     this.gamesFolder = "";
@@ -333,11 +396,21 @@ export class App {
     this.dirty = true;
   }
 
+  /**
+   * Open a card, or read the open one again: that goes on in the background,
+   * the window stays usable. quiet: say nothing about it, not even an error.
+   */
   private async openCard(path: string, quiet: boolean) {
+    const turn = ++this.opened;
     this.loading = true;
+    this.dirty = true;
     try {
-      const view = await api.openCard(path);
+      const reading = api.openCard(path);
+      // (the Games page without a card says so itself)
+      const view = await (quiet || (!this.card && this.page === "games") ? reading : this.during(READING, reading));
+      if (turn !== this.opened) return;
       const same = this.card?.card.path === view.card.path;
+      const at = this.sys()?.folder;
       this.card = view;
       this.systems = view.systems;
       if (!same) {
@@ -347,14 +420,18 @@ export class App {
         this.g = "home";
         this.games = [];
         this.gamesFolder = "";
+        this.opening = "";
       } else {
-        this.selSys = Math.min(this.selSys, Math.max(0, this.systems.length - 1));
+        // the same system stays in the middle
+        const i = this.systems.findIndex((s) => s.folder === at);
+        const sel = i >= 0 ? i : Math.min(this.selSys, Math.max(0, this.systems.length - 1));
+        if (sel !== this.selSys) this.selSys = this.scroll = this.scrollTarget = sel;
       }
       if (this.settings) this.settings.lastCard = view.card.path;
     } catch (e) {
       if (!quiet) this.say(errText(e));
     } finally {
-      this.loading = false;
+      if (turn === this.opened) this.loading = false;
       this.dirty = true;
     }
   }
@@ -377,10 +454,16 @@ export class App {
 
   private async openSystem() {
     const s = this.sys();
-    if (!s || !this.card || this.loading) return;
-    this.loading = true;
+    if (!s || !this.card || this.opening === s.folder) return;
+    const path = this.card.card.path;
+    this.opening = s.folder;
+    this.openingAt = performance.now();
+    // a slow card: say so
+    window.setTimeout(() => (this.dirty = true), OPENING_MS);
     try {
-      const games = await api.listGames(this.card.card.path, s.folder);
+      const games = await api.listGames(path, s.folder);
+      // the user went on to something else meanwhile
+      if (this.opening !== s.folder || this.card?.card.path !== path || this.g !== "home") return;
       this.games = games;
       this.gamesFolder = s.folder;
       const rem = this.remembered.get(s.folder);
@@ -394,20 +477,24 @@ export class App {
     } catch (e) {
       this.say(errText(e));
     } finally {
-      this.loading = false;
+      if (this.opening === s.folder) this.opening = "";
       this.dirty = true;
     }
   }
 
   private async reloadGames() {
     if (!this.card || !this.gamesFolder) return;
-    const key = this.games[this.selGame]?.key;
+    const path = this.card.card.path;
+    const folder = this.gamesFolder;
     try {
-      const games = await api.listGames(this.card.card.path, this.gamesFolder);
+      const games = await api.listGames(path, folder);
+      // another system or card was opened meanwhile
+      if (this.gamesFolder !== folder || this.card?.card.path !== path) return;
+      const key = this.games[this.selGame]?.key;
       this.games = games;
       const i = games.findIndex((g) => g.key === key);
-      this.selGame = i >= 0 ? i : Math.min(this.selGame, games.length - 1);
-      this.gscroll = this.gscrollTarget = Math.max(0, this.selGame);
+      const sel = i >= 0 ? i : Math.max(0, Math.min(this.selGame, games.length - 1));
+      if (sel !== this.selGame) this.selGame = this.gscroll = this.gscrollTarget = sel;
       if (!games.length && (this.g === "game" || this.g === "toGame")) this.g = "home";
     } catch {
       /* the card went away: the poll handles it */
@@ -417,23 +504,39 @@ export class App {
 
   // ------------------------------------------------------------ scraping
 
-  private async scrape(folders: string[], missingOnly: boolean, keys?: string[], gameId?: string) {
+  private async scrape(what: ScrapeRequest) {
     if (!this.card) return;
     if (this.job) {
       this.say("A scrape is running already");
       return;
     }
+    // its events can come before the answer to the call
+    const job: Job = { total: 0, done: 0, name: "", folder: what.folders[0] ?? "" };
+    this.job = job;
+    this.asked = what;
+    this.dirty = true;
+    this.waiting = null; // the last scrape's message
     try {
-      await api.startScrape(this.card.card.path, { folders, missingOnly, keys, gameId });
-      this.job = { total: 0, done: 0, name: "", folder: folders[0] ?? "" };
+      await api.startScrape(this.card.card.path, what);
+      // STOP was pressed before there was anything to stop
+      if (job.stopping) api.cancelScrape().catch(() => {});
     } catch (e) {
+      if (this.job === job) this.job = null;
       this.panel = { kind: "message", title: "Cannot scrape", lines: [errText(e)], accent: 0 };
     }
     this.dirty = true;
   }
 
+  private stopScrape() {
+    if (!this.job || this.job.stopping) return;
+    this.job.stopping = true;
+    this.dirty = true;
+    api.cancelScrape().catch(() => {});
+  }
+
   private onStarted(total: number) {
-    this.job = { total, done: 0, name: "", folder: this.job?.folder ?? "" };
+    if (!this.job) this.job = { total, done: 0, name: "", folder: "" };
+    this.job.total = total;
     this.dirty = true;
   }
 
@@ -495,14 +598,25 @@ export class App {
     if (f.notFound) lines.push(`${num(f.notFound)} not found in the picture sources`);
     if (f.errors) lines.push(`${num(f.errors)} could not be scraped (see the game for why)`);
     if (f.skipped) lines.push(`${num(f.skipped)} skipped: they have a sticker already`);
+    const what = this.asked;
+    this.asked = null;
     if (f.left) {
-      lines.push(`${num(f.left)} not reached: ${f.leftSystems.join(", ")}`);
-      lines.push("Scrape the missing stickers again to go on from there.");
+      const names = f.leftSystems;
+      const where = names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more systems` : names.join(", ");
+      lines.push(`${num(f.left)} not reached: ${where}`);
+      if (what?.missingOnly) lines.push("Scrape the missing stickers again to go on from there.");
+    }
+    if (what && !what.missingOnly && !what.keys && this.card) {
+      // every game again: the ones that are left have stickers too, so only
+      // START's panel can go on with them
+      this.goOn = f.left && f.next ? { card: this.card.card.path, folders: what.folders, from: f.next, left: f.left } : null;
+      if (this.goOn) lines.push("START offers to go on where it stopped.");
     }
     for (const w of f.warnings.slice(0, 2)) lines.push(w);
     const title = f.total === 0 ? "Nothing to scrape" : f.cancelled ? "Scraping stopped" : "Scraping finished";
     if (!lines.length) lines.push("Nothing changed");
-    if (this.panel?.kind !== "signin") this.panel = { kind: "message", title, lines, accent };
+    this.waiting = { kind: "message", title, lines, accent };
+    if (this.panel) this.say(title); // the message comes after that panel
     // the card's counts and the names from the new gamelist.xml
     if (this.card) this.openCard(this.card.card.path, true).then(() => this.reloadGames());
     this.refreshAccount();
@@ -511,10 +625,14 @@ export class App {
 
   // ------------------------------------------------------------ the buttons
 
-  private click(e: MouseEvent) {
-    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
-    if (!el) return;
-    const [kind, a, b] = (el.dataset.act ?? "").split(":");
+  /** the button an event happened on */
+  private buttonOf(t: EventTarget | null): HTMLElement | null {
+    return t instanceof Element ? (t.closest("[data-act]") as HTMLElement | null) : null;
+  }
+
+  /** a click on a button, by what it does (data-act) */
+  private click(act: string) {
+    const [kind, a, b] = act.split(":");
     this.lastInput = performance.now();
     switch (kind) {
       case "btn":
@@ -563,10 +681,18 @@ export class App {
   /** a click beside a panel closes it, like B */
   private closePanel() {
     const p = this.panel;
-    if (!p || p.kind === "search" || (p.kind === "signin" && p.busy)) return;
+    if (!p || p.kind === "search" || (p.kind === "signin" && p.busy) || this.fresh()) return;
     this.panel = null;
     this.syncTyping();
     this.dirty = true;
+  }
+
+  /**
+   * A scrape's message comes up by itself, maybe under a click that was meant
+   * for something else: for a moment nothing closes it.
+   */
+  private fresh(): boolean {
+    return this.panel?.kind === "message" && performance.now() - this.messageAt < 400;
   }
 
   /** stage coordinates of a mouse event */
@@ -580,6 +706,8 @@ export class App {
     // pointer: only a real move counts
     if (e.clientX === this.lastXY[0] && e.clientY === this.lastXY[1]) return;
     this.lastXY = [e.clientX, e.clientY];
+    // a hand on the mouse: nothing moves away under it (see onProgress)
+    this.lastInput = performance.now();
     if (!this.mouse) {
       this.mouse = true;
       this.dirty = true;
@@ -588,19 +716,52 @@ export class App {
       this.scrubTo(this.stageXY(e)[0]);
       return;
     }
-    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
-    const [kind, a] = (el?.dataset.act ?? "").split(":");
+    const [kind, a] = (this.buttonOf(e.target)?.dataset.act ?? "").split(":");
     if (kind === "row" || kind === "val") this.hoverRow(Number(a));
   }
 
+  /**
+   * A click is a press and a release on the same button. The browser has an
+   * event for that, but it takes a button that was drawn anew in between for
+   * another one, and drops the click: while a scrape runs, that is often.
+   * Here a button is what it does, and where it was.
+   */
   private mouseDown(e: MouseEvent) {
     if (e.button !== 0) return;
-    const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
-    if (el?.dataset.act === "scrub") {
+    this.lastInput = performance.now();
+    this.down = null;
+    const el = this.buttonOf(e.target);
+    const act = el?.dataset.act;
+    if (!el || !act) return;
+    if (act === "scrub") {
       e.preventDefault();
       this.scrubbing = true;
       this.scrubTo(this.stageXY(e)[0]);
+      return;
     }
+    this.down = { act, box: el.getBoundingClientRect(), place: this.place() };
+  }
+
+  /** what the buttons are about: A opens a system on one page, and scrapes a game on another */
+  private place(): unknown[] {
+    const p = this.panel;
+    const system = this.g === "game" || this.g === "toGame" ? this.gamesFolder : "";
+    return [this.page, system, p, p?.kind === "search" ? p.hits : null];
+  }
+
+  private mouseUp(e: MouseEvent) {
+    if (e.button !== 0) return;
+    this.scrubbing = false;
+    const d = this.down;
+    this.down = null;
+    if (!d) return;
+    // a page or a panel that came or went meanwhile: another button now, but
+    // for the tabs, the same everywhere
+    const here = this.place();
+    if (!d.act.startsWith("tab:") && d.place.some((v, i) => v !== here[i])) return;
+    const { left, right, top, bottom } = d.box;
+    const there = e.clientX >= left && e.clientX <= right && e.clientY >= top && e.clientY <= bottom;
+    if (there || this.buttonOf(document.elementFromPoint(e.clientX, e.clientY))?.dataset.act === d.act) this.click(d.act);
   }
 
   /** the scrubber under the game page: jump through a long list */
@@ -630,6 +791,7 @@ export class App {
     this.selSys = i;
     this.scrollTarget = i;
     this.floatA = 0;
+    this.opening = "";
     this.dirty = true;
   }
 
@@ -637,7 +799,7 @@ export class App {
   private hoverRow(i: number) {
     const p = this.panel;
     let changed = true;
-    if (p?.kind === "options" || p?.kind === "remove" || p?.kind === "sources") {
+    if (p?.kind === "options" || p?.kind === "scrape" || p?.kind === "remove" || p?.kind === "sources") {
       changed = p.sel !== i;
       p.sel = i;
     } else if (p?.kind === "signin") {
@@ -661,7 +823,7 @@ export class App {
 
   private clickRow(i: number) {
     const p = this.panel;
-    if (p?.kind === "options" || p?.kind === "remove" || p?.kind === "sources") p.sel = i;
+    if (p?.kind === "options" || p?.kind === "scrape" || p?.kind === "remove" || p?.kind === "sources") p.sel = i;
     else if (p?.kind === "signin") p.focus = i + 2;
     else if (p?.kind === "search") {
       p.sel = i;
@@ -698,11 +860,7 @@ export class App {
       if (i >= 0 && i < PAGES.length) this.setPage(PAGES[i]);
       return;
     }
-    if (b === "Y" && this.job && !(this.panel && this.panel.kind !== "message")) {
-      api.cancelScrape();
-      this.say("Stopping after the games in progress…");
-      return;
-    }
+    if (b === "Y" && this.job && !(this.panel && this.panel.kind !== "message")) return this.stopScrape();
     if (this.panel) return this.pressPanel(this.panel, b);
     if (this.page === "card") return this.pressCard(b);
     if (this.page === "settings") return this.pressSettings(b);
@@ -715,28 +873,21 @@ export class App {
       if (b === "Y") this.refreshCards(false);
       return;
     }
-    if (this.loading || this.g === "toGame" || this.g === "toHome") return;
+    if (this.g === "toGame" || this.g === "toHome") return;
     const n = this.systems.length;
     if (this.g === "home") {
       if (!n) {
         if (b === "Y") this.openCard(this.card.card.path, false);
         return;
       }
-      const move = (d: number) => {
-        const t = Math.max(0, Math.min(n - 1, this.selSys + d));
-        if (t !== this.selSys) {
-          this.selSys = t;
-          this.scrollTarget = t;
-          this.floatA = 0;
-        }
-      };
+      const move = (d: number) => this.goSystem(Math.max(0, Math.min(n - 1, this.selSys + d)));
       if (b === "LEFT") move(-1);
       else if (b === "RIGHT") move(1);
       else if (b === "L2") move(-5);
       else if (b === "R2") move(5);
       else if (b === "A") this.openSystem();
-      else if (b === "X") this.panel = { kind: "options", home: true, sel: 0 };
-      else if (b === "START") this.scrape([], true);
+      else if (b === "X") this.openPanel({ kind: "options", home: true, sel: 0 });
+      else if (b === "START") this.askScrape(true);
       return;
     }
     // the Game page
@@ -775,9 +926,41 @@ export class App {
       this.floatA = 0;
     } else if (b === "A") {
       const g = this.games[this.selGame];
-      if (g) this.scrape([this.gamesFolder], false, [g.key]);
-    } else if (b === "X") this.panel = { kind: "options", home: false, sel: 0 };
-    else if (b === "START") this.scrape([this.gamesFolder], true);
+      if (g) this.scrapeGame(g.key);
+    } else if (b === "X") this.openPanel({ kind: "options", home: false, sel: 0 });
+    else if (b === "START") this.askScrape(false);
+  }
+
+  private openPanel(p: Panel) {
+    // a system that was being opened stays closed
+    this.opening = "";
+    this.panel = p;
+  }
+
+  /** START: which games to scrape */
+  private askScrape(home: boolean) {
+    if (this.job) this.say("A scrape is running already");
+    else this.openPanel({ kind: "scrape", home, sel: 0 });
+  }
+
+  private scrapeGame(key: string, gameId?: string) {
+    this.scrape({ folders: [this.gamesFolder], missingOnly: false, keys: [key], gameId });
+  }
+
+  /** START's panel: its rows, with the number of games each is about */
+  private scrapeRows(home: boolean): { label: string; games: number; what: ScrapeRequest }[] {
+    const folders = home ? [] : [this.gamesFolder];
+    const sum = (n: (s: SystemView) => number) => this.systems.reduce((a, s) => a + n(s), 0);
+    const games = home ? sum((s) => s.games) : this.games.length;
+    const missing = home ? sum((s) => Math.max(0, s.games - s.labels)) : this.games.filter((g) => !g.hasLabel && !g.ownPicture).length;
+    const rows: ReturnType<App["scrapeRows"]> = [
+      { label: "Only the missing stickers", games: missing, what: { folders, missingOnly: true } },
+      { label: "Every game again", games, what: { folders, missingOnly: false } },
+    ];
+    const on = this.goOn;
+    if (on && on.card === this.card?.card.path && (home || on.folders[0] === this.gamesFolder))
+      rows.push({ label: "Go on where it stopped", games: on.left, what: { folders: on.folders, missingOnly: false, from: on.from } });
+    return rows;
   }
 
   private optionRows(home: boolean): string[] {
@@ -791,8 +974,19 @@ export class App {
   private pressPanel(p: Panel, b: Btn) {
     switch (p.kind) {
       case "message":
-        if (b === "A" || b === "B") this.panel = null;
+        if ((b === "A" || b === "B") && !this.fresh()) this.panel = null;
         return;
+      case "scrape": {
+        const rows = this.scrapeRows(p.home);
+        if (b === "UP") p.sel = Math.max(0, p.sel - 1);
+        else if (b === "DOWN") p.sel = Math.min(rows.length - 1, p.sel + 1);
+        else if (b === "B") this.panel = null;
+        else if (b === "A" || b === "START") {
+          this.panel = null;
+          this.scrape(rows[p.sel].what);
+        }
+        return;
+      }
       case "sources": {
         const n = this.info?.sources.length ?? 0;
         if (b === "UP") p.sel = Math.max(0, p.sel - 1);
@@ -810,9 +1004,9 @@ export class App {
           const s = this.sys();
           const g = this.games[this.selGame];
           this.panel = null;
-          if (p.home && s) this.scrape([s.folder], p.sel === 0);
+          if (p.home && s) this.scrape({ folders: [s.folder], missingOnly: p.sel === 0 });
           else if (!p.home && g) {
-            if (p.sel === 0) this.scrape([this.gamesFolder], false, [g.key]);
+            if (p.sel === 0) this.scrapeGame(g.key);
             else if (p.sel === 1) this.openSearch(g);
             else if (p.sel === 2) this.chooseOwnPicture();
             else if (p.sel === 3) this.panel = { kind: "remove", sel: 0 };
@@ -960,7 +1154,7 @@ export class App {
         const hit = p.hits[p.sel];
         if (hit) {
           this.panel = null;
-          this.scrape([p.folder], false, [p.key], hit.id);
+          this.scrape({ folders: [p.folder], missingOnly: false, keys: [p.key], gameId: hit.id });
         }
       }
     }
@@ -1088,10 +1282,14 @@ export class App {
     } else if (b === "A") {
       const c = this.cards[this.cardSel];
       if (c) {
-        if (this.job && c.path !== this.card?.card.path) return this.say("Wait for the scrape to finish");
-        this.openCard(c.path, false).then(() => {
-          if (this.card?.card.path === c.path) this.setPage("games");
-        });
+        if (c.path === this.card?.card.path) {
+          this.setPage("games");
+          this.openCard(c.path, true);
+        } else if (this.job) this.say("Wait for the scrape to finish");
+        else
+          this.openCard(c.path, false).then(() => {
+            if (this.card?.card.path === c.path) this.setPage("games");
+          });
       } else if (!this.job) this.chooseFolder().then(() => this.card && this.setPage("games"));
     }
   }
@@ -1214,6 +1412,14 @@ export class App {
     this.input.poll(now);
     this.update(dt, now);
     this.draw3d();
+    // a scrape's message: not over a panel that is in use, nor between a
+    // press of the mouse and its release
+    if (this.waiting && !this.panel && !this.down) {
+      this.panel = this.waiting;
+      this.waiting = null;
+      this.messageAt = performance.now();
+      this.dirty = true;
+    }
     if (this.dirty) {
       this.dirty = false;
       this.renderUI(now);
@@ -1376,10 +1582,18 @@ export class App {
     return h;
   }
 
-  private gamesPage(now: number): { body: string; hints: [string, string][] } {
+  /**
+   * text: what changes as a scrape goes on, under body with the buttons (they
+   * are drawn anew only when they change themselves)
+   */
+  private gamesPage(now: number): { text?: string; body: string; hints: Hints } {
     let h = "";
-    const running = !!this.job;
+    let text = "";
     if (!this.card) {
+      if (this.loading || !this.looked) {
+        h += U.textCenter(320, 220, 20, "black", this.loading ? READING : "Looking for the card…");
+        return { body: h, hints: [["A", "CHOOSE FOLDER"]] };
+      }
       h += U.textCenter(320, 220, 20, "black", "No X7 Game card found");
       h += U.textCenter(320, 252, 15, "black", "Put the SD card in this computer, or choose its X7DATA drive.");
       h += this.button(320, 292, "Choose the X7DATA drive…", "btn:A");
@@ -1395,16 +1609,16 @@ export class App {
     if (this.g === "home" || this.g === "toHome") {
       const s = this.sys();
       if (s && textvis && !covered) {
-        h += U.textCenter(320, 367, 20, "black", s.name);
+        text += U.textCenter(320, 367, 20, "black", s.name);
         const games = s.games === 1 ? "1 Game" : `${num(s.games)} Games`;
-        h += U.textCenter(320, 393, 15, "black", `${games}  ·  ${num(s.labels)} with stickers`);
+        const slow = this.opening === s.folder && now - this.openingAt >= OPENING_MS;
+        text += U.textCenter(320, 393, 15, "black", slow ? "Opening…" : `${games}  ·  ${num(s.labels)} with stickers`);
       }
       // one ring per system, the current one filled (a click goes there).
       // The row ends before the hints: on a card with many systems the
       // rings come closer together and smaller, down to dots
-      const idle: [string, string][] = [["START", "SCRAPE"], ["X", "OPTIONS"], ["A", "OPEN"]];
-      const busy: [string, string][] = [["Y", "STOP"], ["X", "OPTIONS"], ["A", "OPEN"]];
-      const room = 630 - Math.max(U.hintsWidth(idle), U.hintsWidth(busy)) - 22 - 15;
+      const hints: Hints = [["START", "SCRAPE"], ["X", "OPTIONS"], ["A", "OPEN"]];
+      const room = 630 - Math.max(U.hintsWidth(hints), U.hintsWidth(whileScraping(hints, false))) - 22 - 15;
       const count = this.systems.length;
       const step = count > 1 ? Math.min(12, room / (count - 1)) : 12;
       const r = Math.min(4.5, step * 0.375);
@@ -1421,26 +1635,23 @@ export class App {
         if (this.selSys > 0) h += U.arrow(30, 220, -1, "arrow:-1");
         if (this.selSys < this.systems.length - 1) h += U.arrow(610, 220, 1, "arrow:1");
       }
-      const hints = running ? busy : idle;
-      return { body: h, hints: textvis ? hints : [] };
+      return { text, body: h, hints: textvis ? hints : [] };
     }
     const g = this.games[this.selGame];
     if (g && textvis && !covered) {
-      h += U.textCenter(320, 367, 20, "black", g.name);
+      text += U.textCenter(320, 367, 20, "black", g.name);
       const st = this.lastStatus.get(`${this.gamesFolder}/${g.key}`) ?? (g.hasLabel || g.ownPicture ? "" : "No sticker yet");
-      if (st) h += U.textCenter(320, 393, 15, "mgrey", st);
-      h += U.text(10, 457, 12, "black", `${this.selGame + 1}/${this.games.length}`);
+      if (st) text += U.textCenter(320, 393, 15, "mgrey", st);
+      text += U.text(10, 457, 12, "black", `${this.selGame + 1}/${this.games.length}`);
     }
     if (this.badge && now < this.badgeUntil) {
-      h += U.rr(288, 208, 64, 64, 12, U.C.trig);
-      h += U.textCenter(320, 228, 20, "accent", this.badge);
+      text += U.rr(288, 208, 64, 64, 12, U.C.trig);
+      text += U.textCenter(320, 228, 20, "accent", this.badge);
     }
     h += `<div class="hit" data-act="slot:-1" style="left:0;top:60px;width:190px;height:290px"></div>`;
     h += `<div class="hit" data-act="slot:0" title="Options" style="left:190px;top:60px;width:260px;height:290px"></div>`;
     h += `<div class="hit" data-act="slot:1" style="left:450px;top:60px;width:190px;height:290px"></div>`;
-    const hints: [string, string][] = running
-      ? [["Y", "STOP"], ["X", "OPTIONS"], ["B", "BACK"], ["A", "SCRAPE"]]
-      : [["START", "SCRAPE ALL"], ["X", "OPTIONS"], ["B", "BACK"], ["A", "SCRAPE"]];
+    const hints: Hints = [["START", "SCRAPE ALL"], ["X", "OPTIONS"], ["B", "BACK"], ["A", "SCRAPE"]];
     this.scrub = null;
     if (this.mouse && textvis && !covered) {
       if (this.selGame > 0) h += U.arrow(30, 220, -1, "arrow:-1");
@@ -1448,17 +1659,17 @@ export class App {
       // a scrubber between the count and the hints
       const n = this.games.length;
       const x0 = 10 + U.textWidth(12, `${n}/${n}`) + 18;
-      const x1 = 630 - U.hintsWidth(hints) - 22;
+      const x1 = 630 - U.hintsWidth(this.job ? whileScraping(hints, false) : hints) - 22;
       if (n > 2 && x1 - x0 >= 60) {
         this.scrub = { x0, x1 };
         const hx = x0 + ((x1 - x0) * this.selGame) / (n - 1);
-        h += U.rr(x0, 458, x1 - x0, 4, 2, U.C.grey);
-        h += U.rr(x0, 458, hx - x0, 4, 2, U.C.trig);
-        h += U.circle(hx, 460, 6, U.C.accent);
+        text += U.rr(x0, 458, x1 - x0, 4, 2, U.C.grey);
+        text += U.rr(x0, 458, hx - x0, 4, 2, U.C.trig);
+        text += U.circle(hx, 460, 6, U.C.accent);
         h += `<div class="hit" data-act="scrub" title="Drag to go through the games" style="left:${x0 - 8}px;top:446px;width:${x1 - x0 + 16}px;height:28px"></div>`;
       }
     }
-    return { body: h, hints: textvis ? hints : [] };
+    return { text, body: h, hints: textvis ? hints : [] };
   }
 
   /** a pill button for the mouse, in the frontend's colours */
@@ -1486,7 +1697,7 @@ export class App {
     return h;
   }
 
-  private cardPage(): { body: string; hints: [string, string][] } {
+  private cardPage(): { body: string; hints: Hints } {
     let h = U.text(40, 62, 20, "black", "SD card");
     const labels = this.cards.map((c) => c.label).concat(["Choose a folder…"]);
     this.cardSel = Math.min(this.cardSel, labels.length - 1);
@@ -1519,7 +1730,7 @@ export class App {
     return { body: h, hints: [["Y", "RESCAN"], ["A", sel ? "USE" : "CHOOSE"]] };
   }
 
-  private settingsPage(): { body: string; hints: [string, string][] } {
+  private settingsPage(): { body: string; hints: Hints } {
     let h = U.text(40, 62, 20, "black", "Settings");
     const rows = this.settingRows();
     this.setSel = Math.min(this.setSel, Math.max(0, rows.length - 1));
@@ -1584,7 +1795,7 @@ export class App {
     return h;
   }
 
-  private panelHtml(p: Panel): { body: string; hints: [string, string][] } | null {
+  private panelHtml(p: Panel): { body: string; hints: Hints } | null {
     switch (p.kind) {
       case "options": {
         const s = this.sys();
@@ -1612,6 +1823,22 @@ export class App {
         h += this.rows(100, T + 48 + info.length * 22 + 10, 440, 34, rows, p.sel);
         return { body: h, hints: [["B", "CLOSE"], ["A", "SELECT"]] };
       }
+      case "scrape": {
+        const games = (n: number) => (n === 1 ? "1 game" : `${num(n)} games`);
+        const list = this.scrapeRows(p.home);
+        const all = list[1].games;
+        const title = p.home ? "Scrape the whole card" : `Scrape ${this.systems.find((x) => x.folder === this.gamesFolder)?.name ?? this.gamesFolder}`;
+        const info = [`${p.home ? `${this.systems.length} system${this.systems.length === 1 ? "" : "s"}, ` : ""}${games(all)}, ${num(all - list[0].games)} with stickers`];
+        info.push(...U.wrap(15, 420, "“Every game again” also replaces the stickers you have, including pictures you chose yourself."));
+        p.sel = Math.min(p.sel, list.length - 1);
+        const hgt = 70 + 22 * info.length + 34 * list.length;
+        const T = Math.round((480 - hgt) / 2);
+        let h = U.panel(90, T, 460, hgt);
+        h += U.textFit(110, T + 16, 20, "black", 420, title);
+        info.forEach((l, i) => (h += U.textFit(110, T + 48 + i * 22, 15, "black", 420, l)));
+        h += this.rows(100, T + 48 + info.length * 22 + 10, 440, 34, list.map((r) => r.label), p.sel, (i) => (list[i].games ? games(list[i].games) : "None"));
+        return { body: h, hints: [["B", "CLOSE"], ["A", "SCRAPE"]] };
+      }
       case "remove": {
         const g = this.games[this.selGame];
         const hgt = 70 + 22 * 3 + 34 * 2;
@@ -1629,10 +1856,11 @@ export class App {
         const list = this.info?.sources ?? [];
         const noKey = !this.info?.hasDevKey;
         const info = [
-          "Tried in this order. ScreenScraper and LaunchBox have the",
-          "cartridges' labels, the others box fronts. Names and",
-          "details come from ScreenScraper only. LaunchBox and",
-          "TheGamesDB download about 110 and 40 MB once a month.",
+          "A sticker comes from the first of these that has a picture.",
+          "LaunchBox and ScreenScraper have the cartridges' labels,",
+          "the others box fronts. Names and details always come from",
+          "ScreenScraper. LaunchBox and TheGamesDB download about",
+          "110 and 40 MB once a month.",
         ];
         p.sel = Math.min(p.sel, list.length - 1);
         const hgt = 70 + 22 * info.length + 34 * list.length;
@@ -1707,7 +1935,7 @@ export class App {
           h += U.textFit(52, y + 7, 16, on ? "accent" : "black", maxw, hit.name || `#${hit.id}`, 'style="pointer-events:none"');
           if (right) h += U.textRight(588, y + 9, 12, "mgrey", right);
         }
-        const hints: [string, string][] = p.focus === "field" ? [["B", "BACK"], ["A", "SEARCH"]] : [["B", "TYPE"], ["A", "USE THIS GAME"]];
+        const hints: Hints = p.focus === "field" ? [["B", "BACK"], ["A", "SEARCH"]] : [["B", "TYPE"], ["A", "USE THIS GAME"]];
         return { body: h, hints };
       }
     }
@@ -1719,36 +1947,35 @@ export class App {
       this.typingFor = this.panel;
       this.syncTyping();
     }
-    let h = this.header();
-    let hints: [string, string][] = [];
-    const searchPage = this.panel?.kind === "search";
-    if (!searchPage) {
-      const page = this.page === "games" ? this.gamesPage(now) : this.page === "card" ? this.cardPage() : this.settingsPage();
-      h += page.body;
-      hints = page.hints;
-    }
+    let page: { text?: string; body: string; hints: Hints } = { body: "", hints: [] };
+    if (this.panel?.kind !== "search")
+      page = this.page === "games" ? this.gamesPage(now) : this.page === "card" ? this.cardPage() : this.settingsPage();
+    let hints = this.job ? whileScraping(page.hints, !!this.job.stopping) : page.hints;
+    let panel = "";
     if (this.panel) {
       const p = this.panelHtml(this.panel);
       if (p) {
-        if (this.panel.kind !== "search") h += `<div class="backdrop" data-act="backdrop"></div>`;
-        h += p.body;
+        if (this.panel.kind !== "search") panel += `<div class="backdrop" data-act="backdrop"></div>`;
+        panel += p.body;
         hints = p.hints;
       }
     }
     // the scrape's progress, where the console shows its toasts
+    let job = "";
     if (this.job) {
       const j = this.job;
-      const label =
-        j.status && !j.done
+      const label = j.stopping
+        ? "Stopping…"
+        : j.status && !j.done
           ? j.status
           : j.total
             ? `Scraping ${num(j.done)}/${num(j.total)}${j.name ? `  ·  ${j.name}` : ""}`
             : "Getting ready to scrape…";
-      h += U.rr(100, 419, 440, 30, 10, U.C.grey);
-      h += U.textCenter(320, 424, 15, "black", label, 410);
-      if (j.total) h += `<div class="bar" style="left:110px;top:444px;width:${Math.round((420 * j.done) / j.total)}px"></div>`;
-      if (!this.panel || this.panel.kind === "message") hints = hints.filter(([b]) => b !== "START");
+      job += U.rr(100, 419, 440, 30, 10, U.C.grey);
+      job += U.textCenter(320, 424, 15, "black", label, 410);
+      if (j.total) job += `<div class="bar" style="left:110px;top:444px;width:${Math.round((420 * j.done) / j.total)}px"></div>`;
     }
+    let drag = "";
     if (this.drag) {
       const m = !this.drag.ok
         ? "Open a game to drop a picture on its cartridge"
@@ -1757,19 +1984,26 @@ export class App {
           : "Drop the picture on the cartridge in the middle";
       // the drop target: the centre slot, outlined (solid while over it)
       if (this.drag.ok)
-        h += `<div style="position:absolute;left:187px;top:148px;width:266px;height:198px;border-radius:12px;border:3px ${this.drag.over ? "solid" : "dashed"} ${U.C.accent};box-sizing:border-box;pointer-events:none"></div>`;
+        drag += `<div style="position:absolute;left:187px;top:148px;width:266px;height:198px;border-radius:12px;border:3px ${this.drag.over ? "solid" : "dashed"} ${U.C.accent};box-sizing:border-box"></div>`;
       const w = Math.min(600, U.textWidth(15, m) + 24);
-      h += U.rr(320 - w / 2, 100, w, 30, 10, U.C.grey);
-      h += U.textCenter(320, 106, 15, "black", m, 576);
+      drag += U.rr(320 - w / 2, 100, w, 30, 10, U.C.grey);
+      drag += U.textCenter(320, 106, 15, "black", m, 576);
     }
+    let toast = "";
     if (this.toast) {
       const tw = U.textWidth(15, this.toast);
       const w = Math.min(600, tw + 24);
       const y = this.job ? 385 : 419;
-      h += U.rr(320 - w / 2, y, w, 30, 10, U.C.grey);
-      h += U.textCenter(320, y + 6, 15, "black", this.toast, 576);
+      toast += U.rr(320 - w / 2, y, w, 30, 10, U.C.grey);
+      toast += U.textCenter(320, y + 6, 15, "black", this.toast, 576);
     }
-    h += U.hints(hints);
-    this.ui.innerHTML = h;
+    this.layers.set("head", this.header());
+    this.layers.set("text", page.text ?? "");
+    this.layers.set("page", page.body);
+    this.layers.set("panel", panel);
+    this.layers.set("job", job);
+    this.layers.set("drag", drag);
+    this.layers.set("toast", toast);
+    this.layers.set("hints", U.hints(hints));
   }
 }

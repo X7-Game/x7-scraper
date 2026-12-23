@@ -17,6 +17,13 @@ pub struct Net {
     cancel: Option<Arc<AtomicBool>>,
 }
 
+/// Resolves once a scrape's stop is set (never without one).
+pub async fn until_stopped(stop: Option<&AtomicBool>) {
+    while !stop.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// What a big download did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {
@@ -45,20 +52,6 @@ impl Net {
         Ok(n)
     }
 
-    fn stopped(&self) -> bool {
-        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
-    }
-
-    /// resolves once the stop is set (never without one)
-    async fn until_stopped(&self) {
-        loop {
-            if self.stopped() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-
     pub fn new() -> Result<Net, String> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -76,7 +69,7 @@ impl Net {
     pub async fn get(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
         tokio::select! {
             r = self.get_inner(url) => r,
-            _ = self.until_stopped() => Err("stopped".into()),
+            _ = until_stopped(self.cancel.as_deref()) => Err("stopped".into()),
         }
     }
 

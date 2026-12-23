@@ -46,11 +46,12 @@ pub enum Kind {
 }
 
 /// Every picture source, in the order they are tried: (settings id,
-/// the name shown).
+/// the name shown). ScreenScraper is asked about every game all the same, and
+/// first: the names and details come from there.
 pub const SOURCES: &[(&str, &str)] = &[
-    ("ss", "ScreenScraper"),
-    ("libretro", "libretro thumbnails"),
     ("launchbox", "LaunchBox"),
+    ("libretro", "libretro thumbnails"),
+    ("ss", "ScreenScraper"),
     ("thegamesdb", "TheGamesDB"),
 ];
 
@@ -64,19 +65,33 @@ pub fn source_name(id: &str) -> &'static str {
     SOURCES.iter().find(|(k, _)| *k == id).map_or("?", |(_, n)| n)
 }
 
-/// A picture a free source found.
-pub struct Art {
-    pub bytes: Vec<u8>,
-    /// the source's id ("libretro", "launchbox", "thegamesdb")
-    pub source: &'static str,
+/// A game to find pictures of.
+pub struct Wanted<'a> {
+    /// its system's folder
+    pub folder: &'a str,
+    /// its startable file
+    pub path: &'a Path,
+    /// the name to match by title: the game's file or folder name without
+    /// its extension
+    pub stem: &'a str,
+    /// the file's CRC32, when it was read already
+    pub crc: Option<&'a str>,
+    /// what ScreenScraper calls it: tried when the file's own names find
+    /// nothing
+    pub known: &'a [String],
+    /// The user picked the match by hand: the file's name and what is in it
+    /// were wrong about the game, only `known` counts.
+    pub picked: bool,
+    /// No-Intro region words in the user's order
+    pub prefs: &'a [String],
 }
 
 /// The free sources of one scrape: their per-run caches and lookups.
 pub struct FreeArt {
     net: Arc<Net>,
     cache: PathBuf,
-    /// the free sources turned on, in the order they are tried
-    order: Vec<&'static str>,
+    /// the free sources turned on
+    on: Vec<&'static str>,
     libretro: libretro::Session,
     launchbox: Arc<launchbox::Session>,
     tgdb: Arc<thegamesdb::Session>,
@@ -95,7 +110,7 @@ impl FreeArt {
     /// cancel: the scrape's stop, which ends a request in flight.
     pub fn new(cache: &Path, enabled: &[String], cancel: Arc<AtomicBool>) -> Result<FreeArt, String> {
         let net = Arc::new(Net::with_cancel(cancel)?);
-        let order = SOURCES
+        let on = SOURCES
             .iter()
             .map(|(k, _)| *k)
             .filter(|k| *k != "ss" && enabled.iter().any(|e| e == k))
@@ -106,23 +121,29 @@ impl FreeArt {
             tgdb: Arc::new(thegamesdb::Session::new(cache.to_path_buf())),
             net,
             cache: cache.to_path_buf(),
-            order,
+            on,
             asked: tokio::sync::OnceCell::new(),
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
+        self.on.is_empty()
+    }
+
+    /// the free source is on, and covers the system folder
+    pub fn has(&self, source: &str, folder: &str) -> bool {
+        self.on.contains(&source)
+            && match source {
+                "libretro" => !libretro::sources(folder).is_empty(),
+                "launchbox" => launchbox::supports(folder),
+                "thegamesdb" => thegamesdb::supports(folder),
+                _ => false,
+            }
     }
 
     /// some free source covers the system folder
     pub fn supports(&self, folder: &str) -> bool {
-        self.order.iter().any(|s| match *s {
-            "libretro" => !libretro::sources(folder).is_empty(),
-            "launchbox" => launchbox::supports(folder),
-            "thegamesdb" => thegamesdb::supports(folder),
-            _ => false,
-        })
+        self.on.iter().any(|s| self.has(s, folder))
     }
 
     /// Before the games: the LaunchBox and TheGamesDB databases are read
@@ -141,8 +162,7 @@ impl FreeArt {
         if download {
             let _ = self.asked.set(());
         }
-        if self.order.contains(&"launchbox")
-            && folders.iter().any(|f| launchbox::supports(f))
+        if folders.iter().any(|f| self.has("launchbox", f))
             && !launchbox::ensure(&self.net, &self.cache, progress, cancel, download).await
             && download
             && !cancel.load(Ordering::SeqCst)
@@ -150,8 +170,7 @@ impl FreeArt {
             warn.push(NO_LAUNCHBOX.to_string());
         }
         if !cancel.load(Ordering::SeqCst)
-            && self.order.contains(&"thegamesdb")
-            && folders.iter().any(|f| thegamesdb::supports(f))
+            && folders.iter().any(|f| self.has("thegamesdb", f))
             && !thegamesdb::ensure(&self.net, &self.cache, progress, cancel, download).await
             && download
             && !cancel.load(Ordering::SeqCst)
@@ -172,7 +191,7 @@ impl FreeArt {
         progress: &(dyn Fn(String) + Send + Sync),
         cancel: &AtomicBool,
     ) -> Option<String> {
-        if !self.order.contains(&MEDIA_SOURCE) || !launchbox::supports(folder) {
+        if !self.has(MEDIA_SOURCE, folder) {
             return None;
         }
         let mut failed = false;
@@ -190,11 +209,17 @@ impl FreeArt {
     }
 
     /// The names to look a game up by at LaunchBox and TheGamesDB: the
-    /// canonical ones (libretro's DATs), then the file's own.
-    async fn names(&self, folder: &str, path: &Path, file_stem: &str, crc: Option<&str>) -> Vec<String> {
-        let mut n: Vec<String> = self.libretro.identify(folder, path, crc).await.into_iter().take(4).collect();
-        if !n.iter().any(|x| x == file_stem) {
-            n.push(file_stem.to_string());
+    /// canonical ones (libretro's DATs), the file's own, then
+    /// ScreenScraper's.
+    async fn names(&self, g: &Wanted<'_>) -> Vec<String> {
+        if g.picked {
+            return g.known.to_vec();
+        }
+        let mut n: Vec<String> = self.libretro.identify(g.folder, g.path, g.crc).await.into_iter().take(4).collect();
+        for name in std::iter::once(g.stem).chain(g.known.iter().map(String::as_str)) {
+            if !n.iter().any(|x| x == name) {
+                n.push(name.to_string());
+            }
         }
         n
     }
@@ -202,19 +227,12 @@ impl FreeArt {
     /// The pictures of the game's cartridge or disc from the front, the
     /// best first: their URLs, for [FreeArt::get]. LaunchBox is the one
     /// source that has them ([MEDIA_SOURCE]).
-    pub async fn media(
-        &self,
-        folder: &str,
-        path: &Path,
-        file_stem: &str,
-        prefs: &[String],
-        crc: Option<&str>,
-    ) -> Vec<String> {
-        if !self.order.contains(&MEDIA_SOURCE) || !launchbox::supports(folder) {
+    pub async fn media(&self, g: &Wanted<'_>) -> Vec<String> {
+        if !self.has(MEDIA_SOURCE, g.folder) {
             return Vec::new();
         }
-        let n = self.names(folder, path, file_stem, crc).await;
-        let (s, f, pr) = (self.launchbox.clone(), folder.to_string(), prefs.to_vec());
+        let n = self.names(g).await;
+        let (s, f, pr) = (self.launchbox.clone(), g.folder.to_string(), g.prefs.to_vec());
         // it reads and parses files: off the async threads
         tokio::task::spawn_blocking(move || s.media_urls(&f, &n, &pr)).await.unwrap_or_default()
     }
@@ -224,72 +242,32 @@ impl FreeArt {
         Ok(self.net.get(url).await?.filter(|b| is_picture(b)))
     }
 
-    /// The box front (or, for the arcade boards, the title screen) of the
-    /// game whose startable file is `path`. Ok(None): no source has it;
-    /// Err: none had it and some source could not be asked (the network).
-    /// `file_stem`: the name to match by title (the game's file or folder
-    /// name without its extension); `prefs`: No-Intro region words in the
-    /// user's order; `crc`: the file's CRC32 when it was read already.
-    pub async fn find(
-        &self,
-        folder: &str,
-        path: &Path,
-        file_stem: &str,
-        kind: Kind,
-        prefs: &[String],
-        crc: Option<&str>,
-    ) -> Result<Option<Art>, String> {
-        let mut err: Option<String> = None;
-        // for LaunchBox and TheGamesDB, read once
-        let mut names: Option<Vec<String>> = None;
-        for src in &self.order {
-            match *src {
-                "libretro" => match self.libretro.find(folder, path, file_stem, kind, prefs, crc).await {
-                    Ok(Some(f)) if is_picture(&f.bytes) => return Ok(Some(Art { bytes: f.bytes, source: "libretro" })),
-                    Ok(_) => {}
-                    Err(e) => {
-                        err.get_or_insert(e);
-                    }
-                },
-                "launchbox" | "thegamesdb" => {
-                    let lb = *src == "launchbox";
-                    if !(if lb { launchbox::supports(folder) } else { thegamesdb::supports(folder) }) {
-                        continue;
-                    }
-                    if names.is_none() {
-                        names = Some(self.names(folder, path, file_stem, crc).await);
-                    }
-                    let names = names.as_deref().unwrap_or_default();
-                    // the index lookups read and parse files: off the async threads
-                    let (f, n, pr) = (folder.to_string(), names.to_vec(), prefs.to_vec());
-                    let url = if lb {
-                        let s = self.launchbox.clone();
-                        tokio::task::spawn_blocking(move || s.image_url_for(&f, &n, kind, &pr)).await.ok().flatten()
-                    } else {
-                        let p = path.to_path_buf();
-                        let sf = folder.to_string();
-                        let serials = tokio::task::spawn_blocking(move || romident::serials(&p, &sf))
-                            .await
-                            .unwrap_or_default();
-                        let s = self.tgdb.clone();
-                        tokio::task::spawn_blocking(move || s.image_url_for(&f, &serials, &n, kind, &pr)).await.ok().flatten()
-                    };
-                    let Some(url) = url else { continue };
-                    match self.net.get(&url).await {
-                        Ok(Some(b)) if is_picture(&b) => {
-                            return Ok(Some(Art { bytes: b, source: if lb { "launchbox" } else { "thegamesdb" } }))
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            err.get_or_insert(e);
-                        }
-                    }
-                }
-                _ => {}
-            }
+    /// The game's picture of that kind at one source (never a photo of its
+    /// cartridge: see [FreeArt::media]). Ok(None): it has none; Err: it could
+    /// not be asked (the network).
+    pub async fn find(&self, source: &str, g: &Wanted<'_>, kind: Kind) -> Result<Option<Vec<u8>>, String> {
+        if !self.has(source, g.folder) {
+            return Ok(None);
         }
-        match err {
-            Some(e) => Err(e),
+        if source == "libretro" {
+            let f = self.libretro.find(g, kind).await?;
+            return Ok(f.map(|f| f.bytes).filter(|b| is_picture(b)));
+        }
+        let names = self.names(g).await;
+        let (folder, path, prefs) = (g.folder.to_string(), g.path.to_path_buf(), g.prefs.to_vec());
+        let (lb, tgdb) = (self.launchbox.clone(), self.tgdb.clone());
+        let (launchbox, picked) = (source == "launchbox", g.picked);
+        // the index lookups read and parse files: off the async threads
+        let url = tokio::task::spawn_blocking(move || {
+            if launchbox {
+                lb.image_url_for(&folder, &names, kind, &prefs)
+            } else {
+                let serials = if picked { Vec::new() } else { romident::serials(&path, &folder) };
+                tgdb.image_url_for(&folder, &serials, &names, kind, &prefs)
+            }
+        });
+        match url.await.ok().flatten() {
+            Some(url) => self.get(&url).await,
             None => Ok(None),
         }
     }
@@ -326,6 +304,15 @@ mod tests {
         let c = art("launchbox");
         assert!(c.get_photos("nes", &quiet, &go).await.is_none());
         assert_eq!(c.launchbox.media_urls("nes", &["Contra".to_string()], &[]).len(), 1);
+        // a match picked by hand: the game goes by its names at
+        // ScreenScraper, whatever the file is called
+        std::fs::write(index.join("Nintendo_Entertainment_System.tsv"), "1\tContra\t\t\t=contra.png\n2\tSuper C\t\t\t=superc.png\n").unwrap();
+        let d = art("launchbox");
+        let known = ["Probotector".to_string(), "Contra".to_string()];
+        let g = Wanted { folder: "nes", path: Path::new("Super C (USA).nes"), stem: "Super C (USA)", crc: None, known: &known, picked: true, prefs: &[] };
+        let urls = d.media(&g).await;
+        assert!(urls.len() == 1 && urls[0].ends_with("/contra.png"), "{urls:?}");
+        assert!(d.media(&Wanted { known: &[], ..g }).await.is_empty());
         let _ = std::fs::remove_dir_all(&cache);
     }
 
@@ -363,19 +350,20 @@ mod tests {
                 let path = dir.join(file);
                 std::fs::write(&path, b"not a real dump").unwrap();
                 let stem = file.rsplit_once('.').map_or(*file, |(s, _)| s);
-                let r = rt.block_on(fa.find(folder, &path, stem, *kind, &prefs, None));
+                let g = Wanted { folder, path: &path, stem, crc: None, known: &[], picked: false, prefs: &prefs };
+                let r = rt.block_on(fa.find(src, &g, *kind));
                 match r {
-                    Ok(Some(a)) => {
+                    Ok(Some(bytes)) => {
                         let sys = crate::systems::by_folder(folder).unwrap();
                         let shows = if *kind == Kind::Title { Shows::Screen } else { Shows::Box };
-                        let loss = fit::sticker(&a.bytes, sys, shows).map(|s| s.loss);
-                        eprintln!("  {src:10} {folder:12} {file:40} -> {} bytes from {}, cut off {loss:.2?}", a.bytes.len(), a.source);
+                        let loss = fit::sticker(&bytes, sys, shows).map(|s| s.loss);
+                        eprintln!("  {src:10} {folder:12} {file:40} -> {} bytes, cut off {loss:.2?}", bytes.len());
                     }
                     Ok(None) => eprintln!("  {src:10} {folder:12} {file:40} -> not found"),
                     Err(e) => eprintln!("  {src:10} {folder:12} {file:40} -> ERROR {e}"),
                 }
                 // the photos of its cartridge
-                for url in rt.block_on(fa.media(folder, &path, stem, &prefs, None)).iter().take(3) {
+                for url in rt.block_on(fa.media(&g)).iter().take(3) {
                     let sys = crate::systems::by_folder(folder).unwrap();
                     let loss = rt.block_on(fa.get(url)).map(|b| b.map(|b| fit::sticker(&b, sys, Shows::Media).map(|s| s.loss)));
                     eprintln!("  {src:10} {folder:12} {file:40} -> photo {url}, cut off {loss:.2?}");

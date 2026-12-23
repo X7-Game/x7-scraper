@@ -23,12 +23,12 @@ use std::sync::OnceLock;
 /// picture belongs on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
-    /// a printed label (a cartridge, a card, a disc): the scan of the
-    /// label, else the label on a photo of the medium, else the box front
+    /// a printed label (a cartridge, a card, a disc): the label, cut out
+    /// of a photo of the medium or scanned, else the box front
     Label,
     /// the same on a computer's medium (a floppy disk, a cassette, a
     /// cartridge). Many of these games came in no box worth the name: for
-    /// want of the three, the title screen
+    /// want of both, the title screen
     Computer,
     /// a screen: an LCD (Game & Watch, PocketStation), a label in the
     /// shape of the system's own screen (TIC-80, LowRes NX, VaporSpec) or

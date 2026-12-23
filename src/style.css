@@ -60,6 +60,15 @@ body {
   inset: 0;
 }
 
+/* a piece of the page (ui.ts Layers): no box of its own, what is in it is
+   placed on the stage */
+.layer {
+  display: contents;
+}
+.look {
+  pointer-events: none;
+}
+
 /* text: (x, top) like gfx_text(); the baseline lands at top + ascent */
 .t {
   position: absolute;
