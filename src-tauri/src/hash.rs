@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use md5::{Digest, Md5};
 use sha1::Sha1;
 
+use crate::scan::{self, Roms};
+
 #[derive(Debug, Clone, Default)]
 pub struct RomInfo {
     /// the file name sent as romnom
@@ -89,9 +91,28 @@ fn whole_file(path: &Path, limit: u64) -> io::Result<RomInfo> {
     Ok(info)
 }
 
+/// Is this file in a zip no game file, but something beside it: a read-me, a
+/// save, a picture, checksums? A .dat may be the game's own data, and with
+/// `data` (see [keeps_its_data]) so may all but the read-me's.
+fn beside_the_game(name: &str, data: bool) -> bool {
+    if name.starts_with('.') || name.eq_ignore_ascii_case("readme.txt") || name.ends_with(".nfo") || name.ends_with(".txt") {
+        return true;
+    }
+    let more = |x: &str| ["diz", "url", "sfv", "md5"].iter().any(|e| x.eq_ignore_ascii_case(e));
+    !data && !scan::p8_png(name) && (scan::hidden(name, Roms::Md) || scan::ext(name).is_some_and(more))
+}
+
+/// Is this one of the systems whose zip holds a game's whole folder? One
+/// file of it (GAME.EXE beside a GAME.CFG) must not stand for the zip.
+fn keeps_its_data(path: &Path) -> bool {
+    let parts: Vec<_> = path.iter().collect();
+    parts.windows(2).any(|p| p[0] == "roms" && ["dos", "scummvm", "openbor"].iter().any(|s| p[1] == *s))
+}
+
 /// the one game file inside a zip, hashed; None when the zip holds
 /// several files, is not readable, or uses a method this build lacks
 fn zip_inner(path: &Path, limit: u64) -> Option<RomInfo> {
+    let data = keeps_its_data(path);
     let mut ar = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
     let mut idx = None;
     for i in 0..ar.len() {
@@ -100,7 +121,7 @@ fn zip_inner(path: &Path, limit: u64) -> Option<RomInfo> {
             continue;
         }
         let n = f.name().ok()?.rsplit('/').next().unwrap_or("").to_string();
-        if n.starts_with('.') || n.eq_ignore_ascii_case("readme.txt") || n.ends_with(".nfo") || n.ends_with(".txt") {
+        if beside_the_game(&n, data) {
             continue;
         }
         if idx.is_some() {
@@ -123,15 +144,16 @@ fn zip_inner(path: &Path, limit: u64) -> Option<RomInfo> {
     Some(RomInfo { name, size, crc: Some(c), md5: Some(m), sha1: Some(s) })
 }
 
-/// the first disc an .m3u lists, if it is there
-fn m3u_first(path: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(path).ok()?;
+/// The first disc an .m3u lists, if it is there. Never a playlist: one made
+/// with `dir /b` lists itself.
+pub fn m3u_first(path: &Path) -> Option<PathBuf> {
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
     let dir = path.parent()?;
     text.lines()
         .map(|l| l.trim().trim_start_matches('\u{feff}'))
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| dir.join(l.replace('\\', "/")))
-        .find(|p| p.is_file())
+        .find(|p| ext_lower(p) != "m3u" && p.is_file())
 }
 
 /// Describe the game whose startable file is `path`.
@@ -169,6 +191,20 @@ mod tests {
     }
 
     #[test]
+    fn a_playlist_that_lists_itself() {
+        let dir = std::env::temp_dir().join(format!("x7hash-m3u-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let m3u = dir.join("Grandia.m3u");
+        fs::write(&m3u, "Grandia.m3u\r\nother.M3U\r\nGrandia_1.chd\r\nGrandia_2.chd\r\n").unwrap();
+        fs::write(dir.join("other.M3U"), "Grandia.m3u\n").unwrap();
+        // no disc there: the playlist itself is described
+        assert_eq!(rom_info(&m3u, false, 1 << 30).unwrap().name, "Grandia.m3u");
+        fs::write(dir.join("Grandia_1.chd"), "x").unwrap();
+        assert_eq!(rom_info(&m3u, false, 1 << 30).unwrap().name, "Grandia_1.chd");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn zip_with_one_game() {
         let dir = std::env::temp_dir().join(format!("x7hash-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
@@ -186,5 +222,40 @@ mod tests {
         let i = rom_info(&zp, true, 1 << 30).unwrap();
         assert_eq!(i.name, "Fox (USA).zip");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_lies_beside_the_game() {
+        let card = std::env::temp_dir().join(format!("x7hash-beside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&card);
+        let named = |folder: &str, files: &[&str]| {
+            let dir = card.join("roms").join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            let zp = dir.join("The.zip");
+            let mut w = zip::ZipWriter::new(File::create(&zp).unwrap());
+            for f in files {
+                w.start_file(*f, zip::write::SimpleFileOptions::default()).unwrap();
+                w.write_all(f.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
+            let i = rom_info(&zp, false, 1 << 30).unwrap();
+            assert!(i.crc.is_some());
+            i.name
+        };
+        for beside in ["INFO.TXT", "file_id.diz", "Super Metroid (USA).srm", "Cover.JPG", "More games.url", "x.SFV", "x.md5", "__MACOSX/._a"] {
+            assert_eq!(named("snes", &["Super Metroid (USA).sfc", beside]), "Super Metroid (USA).sfc", "{beside}");
+        }
+        // two games, or a file that may belong to the game: the zip itself
+        assert_eq!(named("snes", &["Super Metroid (USA).sfc", "F-Zero (USA).sfc"]), "The.zip");
+        assert_eq!(named("snes", &["Super Metroid (USA).sfc", "music.dat"]), "The.zip");
+        assert_eq!(named("snes", &["INFO.TXT"]), "The.zip");
+        // a game with an extension that is a read-me's or a picture's elsewhere
+        assert_eq!(named("megadrive", &["Sonic The Hedgehog (USA, Europe).md", "INFO.TXT"]), "Sonic The Hedgehog (USA, Europe).md");
+        assert_eq!(named("pico8", &["celeste.p8.png"]), "celeste.p8.png");
+        // a PC game is all of its files
+        assert_eq!(named("dos", &["DOOM.EXE", "DEFAULT.CFG", "README.TXT"]), "The.zip");
+        assert_eq!(named("scummvm", &["monkey.000", "SAVE.INI"]), "The.zip");
+        assert_eq!(named("dos", &["DOOM.EXE", "README.TXT"]), "DOOM.EXE");
+        let _ = fs::remove_dir_all(&card);
     }
 }

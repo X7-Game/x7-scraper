@@ -36,7 +36,12 @@ pub struct Settings {
     pub ui_scale: u32,
     /// the picture sources turned on (crate::freeart::SOURCES ids)
     pub sources: Vec<String>,
+    /// which buttons a gamepad's are: "auto", "console" (A is on the right,
+    /// as on the R36SX), "xbox" (A is at the bottom)
+    pub gamepad: String,
     pub last_card: Option<String>,
+    /// the last card was a drive labelled X7DATA, not a folder of the computer
+    pub last_card_x7: bool,
 }
 
 /// every picture source, in the order they are tried
@@ -66,7 +71,9 @@ impl Default for Settings {
             threads: 0,
             ui_scale: 100,
             sources: all_sources(),
+            gamepad: "auto".into(),
             last_card: None,
+            last_card_x7: false,
         }
     }
 }
@@ -86,7 +93,9 @@ pub struct SettingsView {
     pub threads: u32,
     pub ui_scale: u32,
     pub sources: Vec<String>,
+    pub gamepad: String,
     pub last_card: Option<String>,
+    pub last_card_x7: bool,
 }
 
 /// The changes the window may make.
@@ -102,6 +111,7 @@ pub struct SettingsPatch {
     pub threads: Option<u32>,
     pub ui_scale: Option<u32>,
     pub sources: Option<Vec<String>>,
+    pub gamepad: Option<String>,
 }
 
 impl Settings {
@@ -118,7 +128,9 @@ impl Settings {
             threads: self.threads,
             ui_scale: self.ui_scale,
             sources: self.sources.clone(),
+            gamepad: self.gamepad.clone(),
             last_card: self.last_card.clone(),
+            last_card_x7: self.last_card_x7,
         }
     }
 
@@ -154,15 +166,31 @@ impl Settings {
         if let Some(v) = p.sources {
             self.sources = clean_sources(&v);
         }
+        if let Some(v) = p.gamepad {
+            if ["auto", "console", "xbox"].contains(&v.as_str()) {
+                self.gamepad = v;
+            }
+        }
     }
 
     pub fn load(path: &Path) -> Settings {
-        let mut s: Settings = fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        Settings::read(path).unwrap_or_default()
+    }
+
+    /// The settings in the file; none when there is none, or it is damaged.
+    pub fn read(path: &Path) -> Option<Settings> {
+        let file: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        // before 0.6 it was not kept whether that was a card: a whole drive
+        // was one, a folder was not
+        let before = file.get("lastCardX7").is_none();
+        let mut s: Settings = serde_json::from_value(file).ok()?;
         s.sources = clean_sources(&s.sources);
-        s
+        if before {
+            s.last_card_x7 = s.last_card.as_deref().map(Path::new).is_some_and(|p| {
+                p.has_root() && (p.parent().is_none() || p.file_name().is_some_and(|n| n == crate::card::DATA_LABEL))
+            });
+        }
+        Some(s)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -178,5 +206,42 @@ impl Settings {
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         }
         fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_an_older_version() {
+        let path = std::env::temp_dir().join(format!("x7settings-{}.json", std::process::id()));
+        let read = |json: &str| {
+            fs::write(&path, json).unwrap();
+            Settings::read(&path)
+        };
+        let s = read(r#"{"region":"eu","sources":["ss","gone","launchbox","ss"],"other":[1]}"#).unwrap();
+        assert_eq!((s.region.as_str(), s.language.as_str(), s.last_card_x7), ("eu", "en", false));
+        assert_eq!(s.sources, ["launchbox", "ss"]);
+        // whether its last card was one
+        let card = if cfg!(windows) { r#"{"lastCard":"E:\\"}"# } else { r#"{"lastCard":"/run/media/a/X7DATA"}"# };
+        let folder = if cfg!(windows) { r#"{"lastCard":"C:\\Games\\card"}"# } else { r#"{"lastCard":"/home/a/card"}"# };
+        assert!(read(card).unwrap().last_card_x7);
+        assert!(!read(folder).unwrap().last_card_x7);
+        assert!(!read(r#"{"lastCard":null}"#).unwrap().last_card_x7);
+        assert!(!read(&card.replace('}', ",\"lastCardX7\":false}")).unwrap().last_card_x7);
+        // damaged
+        assert!(read("{\"region\":\"e").is_none());
+        fs::remove_file(&path).unwrap();
+        assert!(Settings::read(&path).is_none());
+        assert_eq!(Settings::load(&path).region, "us");
+        // written, and read again
+        let mut s = Settings { ss_user: "a".into(), last_card_x7: true, ..Default::default() };
+        s.apply(serde_json::from_str(r#"{"threads":99,"uiScale":3,"gamepad":"xbox","sticker":"x"}"#).unwrap());
+        s.save(&path).unwrap();
+        let t = Settings::read(&path).unwrap();
+        assert_eq!((t.ss_user.as_str(), t.last_card_x7, t.threads, t.ui_scale), ("a", true, 16, 100));
+        assert_eq!((t.gamepad.as_str(), t.sticker.as_str()), ("xbox", "label-box"));
+        fs::remove_file(&path).unwrap();
     }
 }

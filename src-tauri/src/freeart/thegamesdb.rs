@@ -111,6 +111,8 @@ const FOLDERS: &[&str] = &[
 ];
 
 pub const DUMP_URL: &str = "https://cdn.thegamesdb.net/json/database-latest.json";
+/// what comes over the line, about: the server packs it
+pub const MB: u32 = 40;
 
 /// The image URL for a TheGamesDB box art file at a size ("medium", ...).
 pub fn image_url(size: &str, file: &str) -> String {
@@ -1255,12 +1257,15 @@ impl Lookup {
     /// TheGamesDB often has an entry per region for the same game: the
     /// dump's own region decides, then its wider region, then `prefs`.
     /// Two different entries for one title in that region (NES "Tetris"
-    /// by Nintendo and by Tengen) can't be told apart: null.
+    /// by Nintendo and by Tengen) can't be told apart: null. When nothing
+    /// is called so, what else the name may mean ([boxart_match::parts]).
     pub fn find(&self, source: &str, prefs: &[String]) -> Option<&Game> {
-        for k in keys(source) {
-            if let Some(hits) = self.by_title.get(&k) {
-                let hit_games: Vec<&Game> = hits.iter().map(|&i| &self.games[i]).collect();
-                return choose(&hit_games, source, prefs);
+        for name in std::iter::once(source.to_string()).chain(boxart_match::parts(source)) {
+            for k in keys(&name) {
+                if let Some(hits) = self.by_title.get(&k) {
+                    let hit_games: Vec<&Game> = hits.iter().map(|&i| &self.games[i]).collect();
+                    return choose(&hit_games, &name, prefs);
+                }
             }
         }
         None
@@ -1271,7 +1276,10 @@ fn choose<'a>(hits: &[&'a Game], source: &str, prefs: &[String]) -> Option<&'a G
     if hits.len() == 1 {
         return hits.first().copied();
     }
-    let own = boxart_match::regions(source);
+    let mut own = boxart_match::regions(source);
+    // a worldwide release is "(Japan, USA)", whoever it is for: the user's
+    // region is the first of them
+    own.sort_by_key(|r| prefs.iter().position(|p| p == r || parent(p) == Some(r)).unwrap_or(prefs.len()));
     let mut wanted: Vec<String> = Vec::new();
     let push = |r: &str, wanted: &mut Vec<String>| {
         if !wanted.iter().any(|x| x == r) {
@@ -1291,7 +1299,11 @@ fn choose<'a>(hits: &[&'a Game], source: &str, prefs: &[String]) -> Option<&'a G
     }
     push("World", &mut wanted);
     push("", &mut wanted);
+    let mut unclear = false;
     for r in &wanted {
+        if unclear && !own.contains(r) {
+            return None;
+        }
         let mut same: Vec<&Game> = hits.iter().filter(|g| g.region == *r).copied().collect();
         if same.is_empty() && !r.is_empty() {
             same = hits
@@ -1304,7 +1316,11 @@ fn choose<'a>(hits: &[&'a Game], source: &str, prefs: &[String]) -> Option<&'a G
             return same.first().copied();
         }
         if same.len() > 1 {
-            return None;
+            // (of a "(Japan, USA)" its other region may tell)
+            if !own.contains(r) {
+                return None;
+            }
+            unclear = true;
         }
     }
     None
@@ -1317,7 +1333,6 @@ fn dir_nonempty(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-#[allow(dead_code)] // for a later single-game note
 pub fn has_index(cache: &Path) -> bool {
     dir_nonempty(&cache.join("thegamesdb").join("index"))
 }
@@ -1434,7 +1449,8 @@ fn all_platform_ids() -> HashSet<u32> {
 
 /// Makes sure the TheGamesDB indexes exist and are at most a month old:
 /// downloads the dump to a file, streams it into the indexes, then
-/// deletes the dump either way. False when there is no index to use.
+/// deletes the dump either way. Err, with the reason: there is no index to
+/// use.
 /// With `download` false (a single-game scrape) an existing index is
 /// used as it is -- stale or not -- and with none there is no download
 /// at all. A `cancel` already set on entry returns at once, without
@@ -1445,24 +1461,21 @@ pub async fn ensure(
     progress: &(dyn Fn(String) + Send + Sync),
     cancel: &AtomicBool,
     download: bool,
-) -> bool {
+) -> Result<(), String> {
     use super::net::Fetched;
     let dir = cache.join("thegamesdb");
     let index = dir.join("index");
     let stamp = dir.join("dump.lastmodified");
     restore_old_index(&index);
     let have = dir_nonempty(&index);
-    if cancel.load(Ordering::SeqCst) {
-        return have;
+    if cancel.load(Ordering::SeqCst) || !download {
+        return if have { Ok(()) } else { Err("it is not on this computer".into()) };
     }
     if have && stamp_fresh(&stamp) {
-        return true;
-    }
-    if !download {
-        return have;
+        return Ok(());
     }
     let json = dir.join("database-latest.json");
-    let result: bool = async {
+    let result: Result<(), String> = async {
         let _ = std::fs::create_dir_all(&dir);
         progress("Downloading TheGamesDB...".to_string());
         let ims = if have { stamp_text(&stamp) } else { None };
@@ -1471,31 +1484,26 @@ pub async fn ensure(
                 DUMP_URL,
                 &json,
                 ims.as_deref(),
+                &net::BIG_BRIEF,
                 &|done: u64, total: Option<u64>| {
-                    let total_mb = total
-                        .map(|t| (t >> 20).to_string())
-                        .unwrap_or_else(|| "?".to_string());
-                    progress(format!(
-                        "Downloading TheGamesDB: {} / {total_mb} MB",
-                        done >> 20
-                    ));
+                    progress(format!("Downloading TheGamesDB: {}", net::megabytes(done, total)));
                 },
                 cancel,
             )
             .await
         {
             Ok(f) => f,
-            Err(_) => return have,
+            Err(e) => return Err(e.to_string()),
         };
         let last_modified = match fetched {
             Fetched::NotModified => {
                 touch_stamp(&stamp);
-                return true;
+                return Ok(());
             }
             Fetched::Done { last_modified } => last_modified,
         };
         if cancel.load(Ordering::SeqCst) {
-            return have;
+            return Err(stopped().to_string());
         }
         let tmp = dir.join("index.new");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1519,29 +1527,29 @@ pub async fn ensure(
             Ok(_) => {
                 if cancel.load(Ordering::SeqCst) {
                     let _ = std::fs::remove_dir_all(&tmp);
-                    return have;
+                    return Err(stopped().to_string());
                 }
                 match swap_index(&tmp, &index) {
                     Ok(()) => {
                         let _ = std::fs::write(&stamp, last_modified.as_deref().unwrap_or(""));
-                        true
+                        Ok(())
                     }
-                    Err(_) => {
+                    Err(e) => {
                         let _ = std::fs::remove_dir_all(&tmp);
-                        have
+                        Err(net::unusable("TheGamesDB", &e))
                     }
                 }
             }
-            Err(_) => {
+            Err(e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                have
+                Err(net::unusable("TheGamesDB", &e))
             }
         }
     }
     .await;
     let _ = std::fs::remove_file(&json);
     let _ = std::fs::remove_file(dir.join("database-latest.json.part"));
-    result
+    if have { Ok(()) } else { result }
 }
 
 /// Per scrape run: a folder's platform indexes are loaded once, on
@@ -1676,6 +1684,23 @@ mod tests {
     }
 
     #[test]
+    fn the_users_region_first() {
+        let game = |region: &str| Game { id: region.into(), names: vec!["Super Metroid".into()], serials: vec![], region: region.into(), file: "a.jpg".into() };
+        let (jp, us, eu) = (game("Japan"), game("USA"), game("Europe"));
+        let pick = |name: &str, prefs: &[&str]| {
+            let prefs: Vec<String> = prefs.iter().map(|r| r.to_string()).collect();
+            choose(&[&jp, &us, &eu], name, &prefs).map(|g| g.id.clone())
+        };
+        // of several regions in a name the user's comes first
+        assert_eq!(pick("Super Metroid (Japan, USA)", &["USA", "World", "Europe", "Japan"]).as_deref(), Some("USA"));
+        assert_eq!(pick("Super Metroid (Japan, USA)", &["Japan", "World", "USA", "Europe"]).as_deref(), Some("Japan"));
+        assert_eq!(pick("Super Metroid (USA, Europe)", &["Germany", "Europe", "World", "USA"]).as_deref(), Some("Europe"));
+        // a dump of one region keeps it
+        assert_eq!(pick("Super Metroid (Japan)", &["USA", "World", "Europe", "Japan"]).as_deref(), Some("Japan"));
+        assert_eq!(pick("Super Metroid", &["Europe", "World", "USA"]).as_deref(), Some("Europe"));
+    }
+
+    #[test]
     fn builds_and_matches() {
         let (dir, counts) = fixture();
         assert_eq!(counts.get(&7), Some(&3)); // unwanted platform and box-less games dropped
@@ -1777,7 +1802,15 @@ mod tests {
                 file: "f.jpg".into(),
             },
         ];
-        let lookup = Lookup::new(games);
+        let more = [("7", "Both", "USA"), ("8", "Both", "USA"), ("9", "Both", "Japan"), ("10", "Pair", "USA"), ("11", "Pair", "USA"), ("12", "Pair", "Europe")];
+        let more = more.map(|(id, name, region)| Game {
+            id: id.into(),
+            names: vec![name.into()],
+            serials: vec![],
+            region: region.into(),
+            file: format!("{id}.jpg"),
+        });
+        let lookup = Lookup::new(games.into_iter().chain(more).collect());
         // the dump's own region first
         assert_eq!(
             lookup
@@ -1800,6 +1833,14 @@ mod tests {
         // two entries in the wanted region: ambiguous
         assert!(lookup.find("Twin (USA)", &[]).is_none());
         assert!(lookup.find("Twin", &["USA".into()]).is_none());
+        // of a dump for two regions the other one may tell, but no third
+        assert_eq!(lookup.find("Both (Japan, USA)", &["USA".into()]).map(|g| g.id.as_str()), Some("9"));
+        assert!(lookup.find("Both (USA)", &["Japan".into()]).is_none());
+        assert!(lookup.find("Pair (Japan, USA)", &["USA".into(), "Europe".into()]).is_none());
+        // written another way: no space, a disc without brackets, two titles
+        for (name, game) in [("Tetris_(Europe)", "2"), ("Duo CD2 (Japan)", "4"), ("Duo / Futari Asobi (Europe)", "3")] {
+            assert_eq!(lookup.find(name, &["USA".into()]).map(|g| g.id.as_str()), Some(game), "{name}");
+        }
     }
 
     #[test]
@@ -2007,19 +2048,19 @@ mod tests {
         let net = net::Net::new().unwrap();
         let cancel = AtomicBool::new(false);
         let progress = |_m: String| {};
-        assert!(!ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_err());
         let index = cache.join("thegamesdb").join("index");
         std::fs::create_dir_all(&index).unwrap();
         std::fs::write(index.join("x.tsv"), "x").unwrap();
-        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_ok());
         let cancelled = AtomicBool::new(true);
-        assert!(ensure(&net, &cache, &progress, &cancelled, true).await);
+        assert!(ensure(&net, &cache, &progress, &cancelled, true).await.is_ok());
         std::fs::remove_dir_all(&index).unwrap();
-        assert!(!ensure(&net, &cache, &progress, &cancelled, true).await);
+        assert!(ensure(&net, &cache, &progress, &cancelled, true).await.is_err());
         let old = cache.join("thegamesdb").join("index.old");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("y.tsv"), "y").unwrap();
-        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_ok());
         assert!(index.join("y.tsv").is_file());
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&cache);
@@ -2036,8 +2077,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let started = std::time::Instant::now();
         let ok = ensure(&net, &cache, &|m: String| println!("{m}"), &cancel, true).await;
-        println!("ensure -> {ok} in {:?}", started.elapsed());
-        assert!(ok && has_index(&cache));
+        println!("ensure -> {ok:?} in {:?}", started.elapsed());
+        assert!(ok.is_ok() && has_index(&cache));
         let text =
             std::fs::read_to_string(cache.join("thegamesdb").join("index").join("7.tsv")).unwrap();
         println!("platform 7: {} games", text.lines().count());

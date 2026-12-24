@@ -4,10 +4,11 @@
 //! built from it keeps front boxes, the photos of the cartridge or disc
 //! from the front ("Cart - Front", "Disc", ...) and, for the arcade boards,
 //! title screens ("Screenshot - Game Title"); games are matched by title,
-//! and by what else the dump's name says when several have the title
-//! ([which]). Images come from images.launchbox-app.com/<FileName>. Ported
-//! from MainUI's LaunchBoxDb.kt and the LAUNCHBOX branch of FreeArt.kt (the
-//! cartridge photos and [which] are this app's own).
+//! by what else the dump's name says when several have the title ([which]),
+//! and by a title that comes close when none has it ([Lookup::games]).
+//! Images come from images.launchbox-app.com/<FileName>. Ported from
+//! MainUI's LaunchBoxDb.kt and the LAUNCHBOX branch of FreeArt.kt (the
+//! cartridge photos, [which] and the close titles are this app's own).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -150,12 +151,15 @@ const FOLDERS: &[&str] = &[
 ];
 
 pub const METADATA_URL: &str = "https://gamesdb.launchbox-app.com/Metadata.zip";
+/// how big it is, about
+pub const MB: u32 = 110;
 
 /// A file of this name in the index says how its lines are laid out. An
 /// index of an older version of this app is without it: it has no photos of
-/// the cartridges (before layout-2) or none of the platforms and screens
-/// the systems to come need (before layout-3), and is made again.
-pub(super) const LAYOUT: &str = "layout-3";
+/// the cartridges (before layout-2), none of the platforms and screens the
+/// systems to come need (before layout-3) or no screens of the MSX, ZX
+/// Spectrum and Amstrad CPC games (before layout-4), and is made again.
+pub(super) const LAYOUT: &str = "layout-4";
 
 /// The pictures of the cartridge or disc itself: a photo, then a fan's
 /// remake of one.
@@ -190,11 +194,23 @@ fn keeps_screens(platform: &str) -> bool {
 /// 3D model is.
 fn same_media(folder: &str, region: &str) -> bool {
     match folder {
-        // a Famicom cartridge is not a Game Pak
-        "nes" => region != "Japan",
+        // a Famicom cartridge is not a Game Pak, nor a Mark III one a
+        // Master System's; a Japanese card may have its title anywhere, the
+        // others have it at the top, where the strip is cut out
+        "nes" | "mastersystem" => region != "Japan",
         // the disk cards came out in Japan only: the others are cartridges
         "fds" => region.is_empty() || region == "Japan",
         _ => true,
+    }
+}
+
+/// The system whose cartridges are in this one's folder as well: a Game Boy
+/// takes the black ones of the Game Boy Color, and that one all of its.
+fn sister(folder: &str) -> Option<&'static str> {
+    match folder {
+        "gb" => Some("gbc"),
+        "gbc" => Some("gb"),
+        _ => None,
     }
 }
 
@@ -210,42 +226,39 @@ pub fn image_url(file: &str) -> String {
     out
 }
 
-/// Front box regions in LaunchBox for a No-Intro / preference region word.
-fn region_names(region: &str) -> Option<&'static [&'static str]> {
+/// LaunchBox's regions for a No-Intro / preference region word, the ones to
+/// take first at the front. None: it is called the same there, if at all.
+fn region_names(region: &str) -> Option<&'static [&'static [&'static str]]> {
     Some(match region {
-        "USA" => &["North America", "United States", "Canada"],
+        "USA" => &[&["North America", "United States"], &["Canada"]],
+        // a game for all of Europe has pictures from any country of it: the
+        // ones in English before the others
         "Europe" => &[
-            "Europe",
-            "United Kingdom",
-            "Germany",
-            "France",
-            "Spain",
-            "Italy",
-            "Netherlands",
-            "Sweden",
-            "Scandinavia",
-            "Australia",
-            "Greece",
-            "Portugal",
-            "Finland",
-            "Norway",
-            "Denmark",
-            "Russia",
-            "Poland",
+            &["Europe"],
+            &["United Kingdom"],
+            &["Australia", "Oceania"],
+            &[
+                "Germany",
+                "France",
+                "Spain",
+                "Italy",
+                "The Netherlands",
+                "Netherlands",
+                "Sweden",
+                "Scandinavia",
+                "Greece",
+                "Portugal",
+                "Finland",
+                "Norway",
+                "Denmark",
+                "Russia",
+                "Poland",
+            ],
         ],
-        "Japan" => &["Japan"],
-        "World" => &["World"],
-        "Korea" => &["Korea"],
-        "China" => &["China"],
-        "Taiwan" => &["Taiwan"],
-        "Asia" => &["Asia"],
-        "Brazil" => &["Brazil"],
-        "Australia" => &["Australia"],
-        "UK" => &["United Kingdom"],
-        "France" => &["France"],
-        "Germany" => &["Germany"],
-        "Spain" => &["Spain"],
-        "Italy" => &["Italy"],
+        "UK" => &[&["United Kingdom"]],
+        "Netherlands" => &[&["The Netherlands", "Netherlands"]],
+        "Australia" => &[&["Australia", "Oceania"]],
+        "Brazil" => &[&["Brazil"], &["South America"]],
         _ => return None,
     })
 }
@@ -628,18 +641,27 @@ fn keys(name: &str) -> Vec<String> {
 /// platform: the first platform that has it decides.
 pub struct Lookup {
     platforms: Vec<Vec<Game>>,
-    by_title: Vec<HashMap<String, Vec<usize>>>,
+    by_title: Vec<Titles>,
+    /// for a title that no game has ([Lookup::near])
+    by_loose_title: Vec<Titles>,
+    by_loosest_title: Vec<Titles>,
+    by_head: Vec<Titles>,
+    /// the games of the folder's [sister]
+    sister: Option<Box<Lookup>>,
 }
+
+/// a form of the title -> the platform's games (their places) that have it
+type Titles = HashMap<String, Vec<usize>>;
 
 impl Lookup {
     pub fn new(platforms: Vec<Vec<Game>>) -> Lookup {
-        let by_title = platforms
-            .iter()
-            .map(|games| {
-                let mut m: HashMap<String, Vec<usize>> = HashMap::new();
-                for (i, g) in games.iter().enumerate() {
-                    for name in &g.names {
-                        for k in keys(name) {
+        let by = |forms: &dyn Fn(&str) -> Vec<String>| -> Vec<Titles> {
+            platforms
+                .iter()
+                .map(|games| {
+                    let mut m = Titles::new();
+                    for (i, g) in games.iter().enumerate() {
+                        for k in g.names.iter().flat_map(|name| forms(name)) {
                             if !k.is_empty() {
                                 let hits = m.entry(k).or_default();
                                 if !hits.contains(&i) {
@@ -648,52 +670,204 @@ impl Lookup {
                             }
                         }
                     }
-                }
-                m
-            })
-            .collect();
+                    m
+                })
+                .collect()
+        };
+        // (a demo disc begins like the game itself)
+        let demo = |name: &str| boxart_match::title(name).split(' ').any(|w| w == "demo");
         Lookup {
+            by_title: by(&keys),
+            by_loose_title: by(&|name| vec![boxart_match::loose_title(name)]),
+            by_loosest_title: by(&|name| vec![boxart_match::loosest_title(name)]),
+            by_head: by(&|name| boxart_match::head(name).filter(|_| !demo(name)).into_iter().collect()),
+            sister: None,
             platforms,
-            by_title,
         }
+    }
+
+    /// The games of each platform in turn that have the title `k`.
+    fn under<'a>(&'a self, titles: &'a [Titles], k: String) -> impl Iterator<Item = Vec<&'a Game>> + 'a {
+        titles
+            .iter()
+            .zip(&self.platforms)
+            .filter_map(move |(map, games)| map.get(&k).map(|hits| hits.iter().map(|i| &games[*i]).collect()))
     }
 
     /// The games of each platform in turn that are called `source`.
     fn called<'a>(&'a self, source: &str) -> impl Iterator<Item = Vec<&'a Game>> + 'a {
-        keys(source).into_iter().flat_map(move |k| {
-            self.by_title
-                .iter()
-                .zip(&self.platforms)
-                .filter_map(move |(map, games)| map.get(&k).map(|hits| hits.iter().map(|i| &games[*i]).collect()))
-        })
+        keys(source).into_iter().flat_map(move |k| self.under(&self.by_title, k))
     }
 
-    /// The game called `source`, for its box front or a picture of its
-    /// screen, or None when no game with either has that title, or more than
-    /// one on the same platform that [which] can't tell apart.
+    /// What to look `source` up by. A Pokémon game goes by its whole name:
+    /// "Pokemon Blue" is another name of the Japanese one here, "Pokemon
+    /// Yellow" nobody's. When nothing is called so, what else it may mean.
+    fn readings(&self, source: &str) -> Vec<String> {
+        let has = |name: &String| self.called(name).next().is_some();
+        match boxart_match::pokemon_version(source).into_iter().chain([source.to_string()]).find(has) {
+            Some(name) => vec![name],
+            None => boxart_match::parts(source).into_iter().filter(has).collect(),
+        }
+    }
+
+    /// The game called `source` that has the picture looked for (`has`), on
+    /// the first platform that has one; none when [which] can't tell the
+    /// platform's games of that title apart. `counts`: see there.
+    fn ask(&self, source: &str, prefs: &[String], counts: fn(&Game) -> bool, has: fn(&Game) -> bool) -> Option<&Game> {
+        for name in self.readings(source) {
+            for hits in self.called(&name).filter(|hits| hits.iter().any(|g| counts(g))) {
+                let game = which(hits, &name, prefs, counts)?;
+                if has(game) {
+                    return Some(game);
+                } // else the next platform's
+            }
+        }
+        None
+    }
+
+    /// The game called `source`, for its box front or, when none of that
+    /// title has one, a picture of its screen. None when more than one on the
+    /// same platform has it and [which] can't tell them apart.
     pub fn find(&self, source: &str, prefs: &[String]) -> Option<&Game> {
-        let hits = self
-            .called(source)
-            .map(|mut g| {
-                g.retain(|g| !g.boxes.is_empty() || !g.titles.is_empty() || !g.plays.is_empty());
-                g
-            })
-            .find(|g| !g.is_empty())?;
-        which(hits, source, prefs)
+        let screen = |g: &Game| !g.titles.is_empty() || !g.plays.is_empty();
+        self.ask(source, prefs, has_box, has_box).or_else(|| self.ask(source, prefs, screen, screen))
     }
 
     /// The game called `source` that has a photo of its cartridge or disc.
     /// A game of that title that has a box front only counts too: the photo
     /// may be of the other publisher's "Tetris".
     pub fn find_media(&self, source: &str, prefs: &[String]) -> Option<&Game> {
-        for hits in self.called(source) {
-            let game = which(hits, source, prefs)?;
-            if !game.media.is_empty() {
-                return Some(game);
-            } // else the next platform's
-        }
-        None
+        self.ask(source, prefs, pictured, has_photo)
     }
+
+    /// Does `name` say which game is meant? Not when a platform has two of
+    /// that title and no tag of `name` is one's own.
+    fn tells(&self, name: &str) -> bool {
+        let readings = self.readings(name);
+        if let (true, Some(sister)) = (readings.is_empty(), &self.sister) {
+            return sister.tells(name);
+        }
+        let one = |n: &str, games: Vec<&Game>| {
+            let fits: Vec<i32> = games.iter().map(|g| tag_fits(&same_names(g, n), n)).collect();
+            let best = fits.iter().max().copied().unwrap_or(0);
+            games.len() == 1 || best > 0 && fits.iter().filter(|f| **f == best).count() == 1
+        };
+        readings.iter().all(|n| self.called(n).all(|games| one(n, games)))
+    }
+
+    /// Is a game with such a picture called one of `names`?
+    fn knows(&self, names: &[String], has: fn(&Game) -> bool) -> bool {
+        let mut readings = names.iter().flat_map(|name| self.readings(name));
+        readings.any(|name| self.called(&name).flatten().any(has))
+    }
+
+    /// For names that no game has: each platform's games whose title comes
+    /// close to one of them, and that name: the title written another way
+    /// ([boxart_match::loose_title]), or, only a guess (true), the title
+    /// without its subtitle ([boxart_match::head]) or without an "and"
+    /// ([boxart_match::loosest_title]).
+    fn near<'a>(&'a self, names: &'a [String]) -> Option<(Vec<Vec<&'a Game>>, &'a String, bool)> {
+        use boxart_match::{loose_title, loosest_title};
+        names.iter().find_map(|name| {
+            let forms: Vec<String> = std::iter::once(name.clone()).chain(boxart_match::parts(name)).collect();
+            let under = |titles: &'a [Titles], form: fn(&str) -> String| {
+                let hits = forms.iter().map(|n| (n, self.under(titles, form(n)).collect::<Vec<_>>()));
+                hits.filter(|(_, hits)| !hits.is_empty()).collect::<Vec<_>>()
+            };
+            let hit = under(&self.by_loose_title, loose_title).into_iter().next().map(|(_, hits)| (hits, false));
+            let hit = hit.or_else(|| under(&self.by_head, loose_title).into_iter().find(|(n, hits)| !self.goes_on(n, hits)).map(|(_, hits)| (hits, true)));
+            let hit = hit.or_else(|| under(&self.by_loosest_title, loosest_title).into_iter().next().map(|(_, hits)| (hits, true)));
+            hit.map(|(hits, guess)| (hits, name, guess))
+        })
+    }
+
+    /// Does another game, with as many pictures as any of `hits`, go on after
+    /// the title `name`, and not with a number? ("Ecco" may be "Ecco the
+    /// Dolphin", and not "Ecco: The Tides of Time", the only one to have it
+    /// before a subtitle.)
+    fn goes_on(&self, name: &str, hits: &[Vec<&Game>]) -> bool {
+        let title = format!("{} ", boxart_match::title(name));
+        let known = hits.iter().flatten().map(|g| all_pictures(g)).max().unwrap_or(0);
+        let other = |g: &&Game| all_pictures(g) >= known && !hits.iter().flatten().any(|h| h.id == g.id);
+        let goes_on = |n: &String| {
+            let end = [": ", " - "].iter().filter_map(|s| n.find(s)).min().unwrap_or(n.len());
+            let main = boxart_match::title(&n[..end]);
+            let next = main.strip_prefix(&title).and_then(|rest| rest.split(' ').next());
+            next.is_some_and(|w| boxart_match::numeral(w).is_none() && !w.bytes().all(|b| b.is_ascii_digit()))
+        };
+        self.platforms.iter().flatten().filter(other).any(|g| g.names.iter().any(goes_on))
+    }
+
+    /// Is a game called one of `names`, whatever pictures it has, or nearly
+    /// so? Not one that is only a guess ([Lookup::near]).
+    fn sure(&self, names: &[String]) -> bool {
+        self.knows(names, |_| true) || self.near(names).is_some_and(|(_, _, guess)| !guess)
+    }
+
+    /// The games that one of `names` may mean, the surest first, and the name
+    /// each was found by. `find` gives the one that is called so, with the
+    /// picture looked for (`has`). Only when nothing at all is called so, a
+    /// title that comes close will do, if it is one alone. The folder's
+    /// [sister] is asked for what the folder's own platforms don't know, or
+    /// know only a demo of.
+    fn games<'a>(
+        &'a self,
+        names: &'a [String],
+        find: impl Fn(&'a Lookup, &str) -> Option<&'a Game>,
+        has: fn(&Game) -> bool,
+    ) -> Vec<(&'a Game, &'a String)> {
+        let called = |l: &'a Lookup| -> Option<Vec<(&'a Game, &'a String)>> {
+            let found: Vec<_> = names.iter().filter_map(|n| find(l, n).filter(|g| has(g)).map(|g| (g, n))).collect();
+            (!found.is_empty() || l.knows(names, pictured)).then_some(found)
+        };
+        let sister = self.sister.as_deref();
+        if let Some(found) = called(self) {
+            // ("Pokémon Gold Version (Spaceworld 1997 Demo)" is for the Game
+            // Boy, "Pokémon Gold Version" for the Color)
+            let meant = |(g, name): &(&Game, &String)| !g.names.first().is_some_and(|n| not_sold(n)) || not_sold(name);
+            let theirs = || sister.and_then(called).filter(|theirs| theirs.iter().any(meant));
+            let only_demos = !found.is_empty() && !found.iter().any(meant);
+            return only_demos.then(theirs).flatten().unwrap_or(found);
+        }
+        let near = if self.knows(names, |_| true) { None } else { self.near(names) };
+        if let Some(found) = sister.and_then(called) {
+            // (that game, or the one here that is called nearly so?)
+            return if near.is_none() { found } else { Vec::new() };
+        }
+        if std::iter::once(self).chain(sister).any(|l| l.knows(names, |_| true)) {
+            return Vec::new();
+        }
+        match near.or_else(|| sister?.near(names)) {
+            Some((hits, name, _)) if hits.iter().all(|games| games.len() == 1) => {
+                hits.into_iter().flatten().find(|g| has(g)).map(|g| (g, name)).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn has_box(g: &Game) -> bool {
+    !g.boxes.is_empty()
+}
+
+fn has_photo(g: &Game) -> bool {
+    !g.media.is_empty()
+}
+
+/// has a box front or a photo of its cartridge or disc
+fn pictured(g: &Game) -> bool {
+    has_box(g) || has_photo(g)
+}
+
+/// how many pictures it has, of every kind: a well-known game has many
+fn all_pictures(g: &Game) -> usize {
+    g.boxes.len() + g.titles.len() + g.media.len() + g.plays.len()
+}
+
+/// A demo, a prototype or a hack, by the name's (...) tags.
+fn not_sold(name: &str) -> bool {
+    let is = |w: &str| ["demo", "beta", "proto", "prototype", "hack"].contains(&w);
+    boxart_match::tags(name).iter().any(|t| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(is))
 }
 
 /// The regions a name's (...) tags say, the ways LaunchBox's users write
@@ -720,30 +894,54 @@ fn said_regions(name: &str) -> Vec<&'static str> {
     out
 }
 
+/// The game's names that are the title `source`.
+fn same_names<'a>(g: &'a Game, source: &str) -> Vec<&'a String> {
+    let wanted = keys(source);
+    g.names.iter().filter(|n| keys(n).iter().any(|k| wanted.contains(k))).collect()
+}
+
+/// Is a (...) tag of `source` one of these names' too? 2: yes, 1: another
+/// that names the same maker, 0: no.
+fn tag_fits(names: &[&String], source: &str) -> i32 {
+    let small = |n: &str| boxart_match::tags(n).iter().map(|t| t.to_lowercase()).collect::<Vec<_>>();
+    let (theirs, own): (Vec<String>, _) = (names.iter().flat_map(|n| small(n)).collect(), small(source));
+    if theirs.iter().any(|t| own.contains(t)) {
+        2
+    } else if theirs.iter().any(|a| own.iter().any(|b| same_maker(a, b))) {
+        1
+    } else {
+        0
+    }
+}
+
 /// Of the games of one title on a platform, the one the dump's name means.
 /// LaunchBox has hacks, prototypes and other publishers' games under the
 /// title of a famous one ("Tetris (Tengen)", "Chrono Trigger+", "Pokémon
 /// Crystal Version (Emu Edition)" as another name of a hack). What counts,
 /// in this order: a tag of the dump's name in the game's, the region, and
 /// how the title is spelled, as the game's main name first. Between equals
-/// a game with many times the pictures is the known one; else None: they
-/// can't be told apart.
-fn which<'a>(hits: Vec<&'a Game>, source: &str, prefs: &[String]) -> Option<&'a Game> {
+/// it is the only one with pictures from the dump's region, one with many
+/// times the pictures of the others (the known one), the only one written
+/// just so ("The Sentinel", not "Sentinel"), or the only one that has the
+/// picture looked for at all (`counts`); else None: they can't be told
+/// apart.
+fn which<'a>(hits: Vec<&'a Game>, source: &str, prefs: &[String], counts: fn(&Game) -> bool) -> Option<&'a Game> {
     if hits.len() < 2 {
         return hits.first().copied();
     }
-    let wanted = keys(source);
     let close = boxart_match::close_title(source);
-    let mut regions = boxart_match::regions(source);
-    regions.extend(regions.clone().iter().filter_map(|r| parent(r)).map(str::to_string));
+    let own = boxart_match::regions(source);
+    let mut regions = own.clone();
+    regions.extend(own.iter().filter_map(|r| parent(r)).map(str::to_string));
     if regions.is_empty() {
         regions.extend(prefs.first().cloned());
     }
-    let tags: Vec<String> = boxart_match::tags(source).iter().map(|t| t.to_lowercase()).collect();
+    let plain = |n: &str| boxart_match::tags(n).is_empty();
+    let same = |n: &str| plain(n) && boxart_match::close_title(n) == close;
+    let known = hits.iter().any(|g| pictured(g) && same_names(g, source).iter().any(|n| same(n)));
     let score = |g: &Game| {
-        let called: Vec<&String> = g.names.iter().filter(|n| keys(n).iter().any(|k| wanted.contains(k))).collect();
-        let plain = |n: &str| boxart_match::tags(n).is_empty();
-        let tag = called.iter().flat_map(|n| boxart_match::tags(n)).any(|t| tags.contains(&t.to_lowercase()));
+        let called = same_names(g, source);
+        let tag = tag_fits(&called, source);
         let said: Vec<&str> = called.iter().flat_map(|n| said_regions(n)).collect();
         let region = if said.iter().any(|r| regions.iter().any(|x| x == r)) {
             1
@@ -752,10 +950,15 @@ fn which<'a>(hits: Vec<&'a Game>, source: &str, prefs: &[String]) -> Option<&'a 
         } else {
             -1 // another region's
         };
-        let same = |n: &str| plain(n) && boxart_match::close_title(n) == close;
+        // "Pokémon Red++" is a hack of "Pokémon Red", not the same title
+        let plus = |n: &str| boxart_match::close_title(n).contains('+') != close.contains('+');
         let main = g.names.first().filter(|n| called.contains(n));
         let spelled = match main {
             Some(n) if same(n) => 3,
+            Some(n) if plus(n) => 0,
+            // ("King's Valley II (Game Edit Contest)", of which there is only a
+            // screen, is not meant when a known game is called so too)
+            Some(n) if !pictured(g) && !plain(n) && known => 0,
             Some(_) => 2,
             None if called.iter().any(|n| same(n)) => 1,
             None => 0,
@@ -766,17 +969,80 @@ fn which<'a>(hits: Vec<&'a Game>, source: &str, prefs: &[String]) -> Option<&'a 
     let mut top: Vec<&Game> = hits.into_iter().filter(|g| score(g) == best).collect();
     let pictures = |g: &Game| g.boxes.len() + g.media.len();
     top.sort_by_key(|g| std::cmp::Reverse(pictures(g)));
-    match top[..] {
-        [one] => Some(one),
-        [one, next, ..] if pictures(one) >= 4 * pictures(next).max(1) => Some(one),
-        _ => None,
+    if let [one] = top[..] {
+        return Some(one);
+    }
+    let only = |is: &dyn Fn(&Game) -> bool| {
+        let mut games = top.iter().filter(|g| is(g));
+        games.next().filter(|_| games.next().is_none()).copied()
+    };
+    let from = |r: &str| {
+        let r = match r {
+            "North America" | "United States" => "USA",
+            "United Kingdom" => "UK",
+            r => r,
+        };
+        regions.iter().any(|x| x == r) || parent(r).is_some_and(|p| own.iter().any(|x| x == p))
+    };
+    let spelling = boxart_match::spelling(source);
+    // a file that says who made it is none of games that are not said to be
+    // theirs
+    let any = best.0 > 0 || !says_maker(source);
+    // is it their main title? Of an other name the regions tell too little:
+    // "Mickey Mouse (Europe)" is Crazy Castle 2, not the first one
+    let main = best.2 > 1;
+    only(&|g| any && main && g.boxes.iter().chain(&g.media).any(|(r, _)| from(r)))
+        .or_else(|| Some(top[0]).filter(|one| pictures(one) >= 4 * pictures(top[1]).max(1)))
+        .or_else(|| only(&|g| boxart_match::spelling(&g.names[0]) == spelling))
+        .or_else(|| only(&|g| any && counts(g)))
+}
+
+/// Do two (...) tags name the same maker? File names have them shorter or
+/// longer than LaunchBox: "(Imagine)" is its "(Imagine Software)", "(CP Verlag
+/// - Magic Disk 64)" its "(CP Verlag)".
+fn same_maker(a: &str, b: &str) -> bool {
+    let begins = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+    match (maker(a), maker(b)) {
+        (Some(x), Some(y)) => begins(a, b) || begins(b, a) || x.iter().any(|w| y.contains(w)),
+        _ => false,
     }
 }
 
+/// Does a file's name say who made the game? TOSEC has it behind the year,
+/// "(1987)(Imagine)", others before the region, "(Imagine) (Europe)". What
+/// stands elsewhere may be anything: "(Japan) (Translated En)".
+fn says_maker(source: &str) -> bool {
+    let tags = boxart_match::tags(source);
+    let year = |t: &str| t.starts_with("19") || t.starts_with("20");
+    let region = |t: &str| t.split(", ").any(|w| boxart_match::REGIONS.contains(&w));
+    let one = |t: &str| maker(&t.to_lowercase()).is_some();
+    tags.windows(2).any(|t| year(&t[0]) && one(&t[1])) || tags.get(1).is_some_and(|t| region(t)) && one(&tags[0])
+}
+
+/// The words of a (...) tag that may tell who made the game, but the common
+/// ones; None for a tag that says something else: a region, a year, a disk.
+fn maker(tag: &str) -> Option<Vec<&str>> {
+    const COMMON: &[&str] = &[
+        "and", "arcade", "collection", "company", "compilation", "computer", "computers", "computing", "console", "edition",
+        "editoriale", "entertainment", "games", "group", "inc", "ltd", "publications", "publishing", "soft", "software",
+        "the", "translated", "verlag", "version",
+    ];
+    const OTHER: &[&str] = &["beta", "demo", "disc", "disk", "part", "proto", "prototype", "rev", "sample", "side", "tape", "unl"];
+    let words: Vec<&str> = tag.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2).collect();
+    let region = |w: &str| boxart_match::REGIONS.iter().any(|r| r.to_lowercase() == w);
+    if words.iter().all(|w| w.starts_with(|c: char| c.is_ascii_digit())) || OTHER.contains(&words[0]) || tag.split(", ").any(region) {
+        return None;
+    }
+    Some(words.into_iter().filter(|w| !COMMON.contains(w)).collect())
+}
+
 /// Pictures by region, the best first: the dump's own region (from its
-/// name's tags), then `prefs`, then World, then any.
+/// name's tags; of several the one that is first in `prefs`), then `prefs`,
+/// then World, then any.
 fn best_first<'a>(pics: &'a [(String, String)], source: &str, prefs: &[String]) -> Vec<&'a (String, String)> {
-    let own = boxart_match::regions(source);
+    let mut own = boxart_match::regions(source);
+    // a worldwide release is "(Japan, USA)", whoever it is for
+    own.sort_by_key(|r| prefs.iter().position(|p| p == r || parent(p) == Some(r)).unwrap_or(prefs.len()));
     let mut wanted: Vec<String> = Vec::new();
     let push = |r: &str, wanted: &mut Vec<String>| {
         if !wanted.iter().any(|x| x == r) {
@@ -795,23 +1061,31 @@ fn best_first<'a>(pics: &'a [(String, String)], source: &str, prefs: &[String]) 
         push(r, &mut wanted);
     }
     push("World", &mut wanted);
+    // the user's country, for a game of all of Europe
+    let home = prefs.first().filter(|p| parent(p) == Some("Europe"));
     let mut out: Vec<&(String, String)> = Vec::new();
-    let mut add = |of: &dyn Fn(&str) -> bool| {
-        for p in pics {
-            if of(&p.0) && !out.contains(&p) {
-                out.push(p);
-            }
-        }
+    let mut add = |region: &str| match region_names(region) {
+        Some(steps) => steps.iter().for_each(|names| take(pics, &mut out, &|r| names.contains(&r))),
+        None => take(pics, &mut out, &|r| r == region),
     };
     for r in &wanted {
-        match region_names(r) {
-            Some(names) => add(&|br| names.contains(&br)),
-            None => add(&|br| br == r),
+        if let Some(home) = home.filter(|_| r == "Europe") {
+            add(home);
+        }
+        add(r);
+    }
+    take(pics, &mut out, &str::is_empty);
+    take(pics, &mut out, &|_| true);
+    out
+}
+
+/// The pictures of `of` these regions, behind the ones taken already.
+fn take<'a>(pics: &'a [(String, String)], out: &mut Vec<&'a (String, String)>, of: &dyn Fn(&str) -> bool) {
+    for p in pics {
+        if of(&p.0) && !out.contains(&p) {
+            out.push(p);
         }
     }
-    add(&str::is_empty);
-    add(&|_| true);
-    out
 }
 
 /// The front box to use.
@@ -826,7 +1100,6 @@ fn dir_nonempty(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-#[allow(dead_code)] // for a later single-game note
 pub fn has_index(cache: &Path) -> bool {
     dir_nonempty(&cache.join("launchbox").join("index"))
 }
@@ -954,8 +1227,8 @@ pub fn has_photos(cache: &Path) -> bool {
 /// Makes sure the LaunchBox index exists, is of this version's [LAYOUT]
 /// and at most a month old: downloads Metadata.zip (skipped when
 /// unchanged) and reads it into per-platform indexes, then deletes it.
-/// False when it failed (or was stopped) and there is no older index to
-/// use. With `download` false
+/// Err, with the reason: it failed (or was stopped), and there is no older
+/// index of this layout to go on with. With `download` false
 /// (the start of a single-game scrape) an existing index is used as it is
 /// -- stale or not -- and with none there is no download at all. A `cancel`
 /// already set on entry returns at once, without any request.
@@ -965,25 +1238,21 @@ pub async fn ensure(
     progress: &(dyn Fn(String) + Send + Sync),
     cancel: &AtomicBool,
     download: bool,
-) -> bool {
+) -> Result<(), String> {
     use super::net::Fetched;
     let dir = cache.join("launchbox");
     let index = dir.join("index");
     let stamp = dir.join("metadata.lastmodified");
     restore_old_index(&index);
-    let have = dir_nonempty(&index);
     let current = has_photos(cache);
-    if cancel.load(Ordering::SeqCst) {
-        return have;
+    if cancel.load(Ordering::SeqCst) || !download {
+        return if dir_nonempty(&index) { Ok(()) } else { Err("it is not on this computer".into()) };
     }
     if current && stamp_fresh(&stamp) {
-        return true;
-    }
-    if !download {
-        return have;
+        return Ok(());
     }
     let zip = dir.join("Metadata.zip");
-    let result: bool = async {
+    let result: Result<(), String> = async {
         let _ = std::fs::create_dir_all(&dir);
         progress("Downloading the LaunchBox database...".to_string());
         let ims = if current { stamp_text(&stamp) } else { None };
@@ -992,31 +1261,26 @@ pub async fn ensure(
                 METADATA_URL,
                 &zip,
                 ims.as_deref(),
+                if current { &net::BIG_BRIEF } else { &net::BIG },
                 &|done: u64, total: Option<u64>| {
-                    let total_mb = total
-                        .map(|t| (t >> 20).to_string())
-                        .unwrap_or_else(|| "?".to_string());
-                    progress(format!(
-                        "Downloading the LaunchBox database: {} / {total_mb} MB",
-                        done >> 20
-                    ));
+                    progress(format!("Downloading the LaunchBox database: {}", net::megabytes(done, total)));
                 },
                 cancel,
             )
             .await
         {
             Ok(f) => f,
-            Err(_) => return have,
+            Err(e) => return Err(e.to_string()),
         };
         let last_modified = match fetched {
             Fetched::NotModified => {
                 touch_stamp(&stamp);
-                return true;
+                return Ok(());
             }
             Fetched::Done { last_modified } => last_modified,
         };
         if cancel.load(Ordering::SeqCst) {
-            return have;
+            return Err(stopped().to_string());
         }
         let tmp = dir.join("index.new");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1048,29 +1312,29 @@ pub async fn ensure(
             Ok(_) => {
                 if cancel.load(Ordering::SeqCst) {
                     let _ = std::fs::remove_dir_all(&tmp);
-                    return have;
+                    return Err(stopped().to_string());
                 }
                 match swap_index(&tmp, &index) {
                     Ok(()) => {
                         let _ = std::fs::write(&stamp, last_modified.as_deref().unwrap_or(""));
-                        true
+                        Ok(())
                     }
-                    Err(_) => {
+                    Err(e) => {
                         let _ = std::fs::remove_dir_all(&tmp);
-                        have
+                        Err(net::unusable("LaunchBox", &e))
                     }
                 }
             }
-            Err(_) => {
+            Err(e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                have
+                Err(net::unusable("LaunchBox", &e))
             }
         }
     }
     .await;
     let _ = std::fs::remove_file(&zip);
     let _ = std::fs::remove_file(dir.join("Metadata.zip.part"));
-    result
+    if current { Ok(()) } else { result }
 }
 
 /// Per scrape run: a folder's platforms' indexes are loaded once, on
@@ -1109,25 +1373,46 @@ impl Session {
 
     fn load(&self, folder: &str) -> Option<Arc<Lookup>> {
         let dir = self.cache.join("launchbox").join("index");
-        let lists: Vec<Vec<Game>> = platforms(folder)
-            .iter()
-            .map(|p| {
-                let f = dir.join(file_name(p));
-                if f.is_file() {
-                    std::fs::read_to_string(&f)
-                        .map(|t| parse_index(&t))
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            })
-            .filter(|g| !g.is_empty())
-            .collect();
-        if lists.is_empty() {
-            None
-        } else {
-            Some(Arc::new(Lookup::new(lists)))
+        let read = |folder: &str| -> Option<Lookup> {
+            let lists: Vec<Vec<Game>> = platforms(folder)
+                .iter()
+                .map(|p| {
+                    let f = dir.join(file_name(p));
+                    if f.is_file() {
+                        std::fs::read_to_string(&f)
+                            .map(|t| parse_index(&t))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .filter(|g| !g.is_empty())
+                .collect();
+            (!lists.is_empty()).then(|| Lookup::new(lists))
+        };
+        let mut lookup = read(folder)?;
+        lookup.sister = sister(folder).and_then(read).map(Box::new);
+        Some(Arc::new(lookup))
+    }
+
+    /// Has LaunchBox a game that is called one of `names`, or nearly so?
+    pub fn knows(&self, folder: &str, names: &[String]) -> bool {
+        self.lookup(folder).is_some_and(|l| l.knows(names, |_| true) || l.near(names).is_some())
+    }
+
+    /// What it has for these names may be another game's: no game is called
+    /// one of them.
+    pub fn guess(&self, folder: &str, names: &[String]) -> bool {
+        self.lookup(folder).is_some_and(|l| !l.sure(names) && !l.sister.as_ref().is_some_and(|l| l.sure(names)))
+    }
+
+    /// Of the names of a game that the user picked by hand, those that say
+    /// which one it is: of two that are called "Tetris" here, any may be it.
+    pub fn telling(&self, folder: &str, mut names: Vec<String>) -> Vec<String> {
+        if let Some(lookup) = self.lookup(folder) {
+            names.retain(|n| lookup.tells(n));
         }
+        names
     }
 
     /// The image URL for a game: `names_to_try` in order (the identified
@@ -1144,10 +1429,16 @@ impl Session {
         prefs: &[String],
     ) -> Option<String> {
         let lookup = self.lookup(folder)?;
-        for name in names_to_try {
-            let Some(game) = lookup.find(name, prefs) else {
-                continue;
-            };
+        let has: fn(&Game) -> bool = match kind {
+            Kind::Box => has_box,
+            Kind::Title => |g| !g.titles.is_empty(),
+            Kind::Play => |g| !g.plays.is_empty(),
+        };
+        let games = lookup.games(names_to_try, |l, name| match kind {
+            Kind::Box => l.find(name, prefs),
+            _ => l.ask(name, prefs, has, has),
+        }, has);
+        for (game, name) in games {
             let file = match kind {
                 Kind::Box => pick_box(game, name, prefs),
                 Kind::Title => game.titles.first().cloned(),
@@ -1166,10 +1457,7 @@ impl Session {
         let Some(lookup) = self.lookup(folder) else {
             return Vec::new();
         };
-        for name in names_to_try {
-            let Some(game) = lookup.find_media(name, prefs) else {
-                continue;
-            };
+        for (game, name) in lookup.games(names_to_try, |l, name| l.find_media(name, prefs), has_photo) {
             let urls: Vec<String> = best_first(&game.media, name, prefs)
                 .into_iter()
                 .filter(|(r, _)| same_media(folder, r))
@@ -1449,6 +1737,280 @@ mod tests {
         assert_eq!(is("Punch-Out!! (USA)", "USA"), None);
     }
 
+    /// Games as LaunchBox has them: its number, the names, the regions of
+    /// the box fronts and of the photos ("-": a picture without one).
+    fn games(of: &[(u32, &str, &str, &str)]) -> Vec<Game> {
+        let pics = |regions: &str| {
+            let one = |r: &str| (if r == "-" { String::new() } else { r.to_string() }, format!("{r}.png"));
+            regions.split(", ").filter(|r| !r.is_empty()).map(one).collect::<Vec<_>>()
+        };
+        let game = |(id, names, boxes, photos): &(u32, &str, &str, &str)| Game {
+            id: id.to_string(),
+            names: names.split('|').map(str::to_string).collect(),
+            boxes: pics(boxes),
+            titles: Vec::new(),
+            media: pics(photos),
+            plays: Vec::new(),
+        };
+        of.iter().map(game).collect()
+    }
+
+    /// The numbers of the games that a scrape tries for these names.
+    fn tried(l: &Lookup, names: &[&str], prefs: &str) -> Vec<u32> {
+        let (names, prefs): (Vec<String>, _) = (names.iter().map(|n| n.to_string()).collect(), [prefs.to_string()]);
+        let photos = l.games(&names, |l, n| l.find_media(n, &prefs), has_photo);
+        let boxes = l.games(&names, |l, n| l.find(n, &prefs), has_box);
+        let mut out: Vec<u32> = photos.iter().chain(&boxes).map(|(g, _)| g.id.parse().unwrap()).collect();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn two_titles_in_one() {
+        let aes = games(&[
+            (744, "Samurai Shodown|Samurai Shodown I|Samurai Spirits", "Japan, North America", "North America, -"),
+            (18829, "Art of Fighting|Ryuuko no Ken", "Japan, North America", "Japan, North America"),
+        ]);
+        let mvs = games(&[(38083, "Metal Slug: Super Vehicle-001|Hero", "", "Japan, North America")]);
+        let l = Lookup::new(vec![aes, mvs]);
+        assert_eq!(tried(&l, &["Samurai Shodown / Samurai Spirits (NGM-045)"], "USA"), [744]);
+        assert_eq!(tried(&l, &["Art of Fighting / Ryuuko no Ken (NGM-044 ~ NGH-044)"], "USA"), [18829]);
+        // the second one, if there is no first; not when it is one word
+        assert_eq!(tried(&l, &["Samurai Tamashii / Samurai Spirits"], "USA"), [744]);
+        assert!(tried(&l, &["The King of Fighters 2004 Plus / Hero (The King of Fighters 2003 bootleg)"], "USA").is_empty());
+        let atari = Lookup::new(vec![games(&[(5299, "Breakout|Breakaway IV", "North America, Europe", "North America")])]);
+        assert_eq!(tried(&atari, &["Breakout ~ Breakaway IV (USA)"], "USA"), [5299]);
+        // the double title itself, where LaunchBox has it so
+        let l = Lookup::new(vec![games(&[(1, "Golf / Tennis", "", "-"), (2, "Golf", "", "-")])]);
+        assert_eq!(tried(&l, &["Golf / Tennis (USA)"], "USA"), [1]);
+    }
+
+    #[test]
+    fn a_title_that_comes_close() {
+        let psx = Lookup::new(vec![games(&[
+            (515, "Crash Bandicoot: Warped|Crash Bandicoot 3: Warped", "Japan, North America", "North America, Japan"),
+            (9337, "Spyro 2: Ripto's Rage!|Spyro 2: Gateway to Glimmer", "Europe, North America", "North America, Europe"),
+            (419536, "Spyro 2: Ripto's Rage and CTR: Crash Team Racing Demo Disc", "North America", "North America"),
+            (8350, "Tenchu: Stealth Assassins", "Europe, Japan, North America", "Japan, Europe"),
+            (162174, "Tenchu: Shinobi Hyakusen", "Japan", "Japan"),
+            (10250, "Tenchu 2: Birth of the Stealth Assassins", "Japan, North America", "Europe"),
+        ])]);
+        // without the subtitle, where one game alone begins so
+        assert_eq!(tried(&psx, &["Crash Bandicoot 3"], "USA"), [515]);
+        assert_eq!(tried(&psx, &["Crash Bandicoot III CD1"], "USA"), [515]);
+        assert_eq!(tried(&psx, &["Tenchu II (Europe)"], "USA"), [10250]);
+        assert!(tried(&psx, &["Tenchu"], "USA").is_empty());
+        // (a demo is not the game)
+        assert_eq!(tried(&psx, &["Spyro 2"], "USA"), [9337]);
+        // never another subtitle, never a longer title
+        assert!(tried(&psx, &["Tenchu 2 - Bird of Prey"], "USA").is_empty());
+        assert!(tried(&psx, &["Spyro"], "USA").is_empty());
+
+        let md = Lookup::new(vec![games(&[
+            (694, "Streets of Rage 2|Bare Knuckle II: Shitou e no Requiem", "North America, Europe", "Europe, Japan"),
+            (173808, "Sonic 2: Aluminium Edition", "", "North America"),
+            (142, "Sonic the Hedgehog 2", "Europe", "Japan"),
+            (3, "The Jungle Book", "", ""),
+        ])]);
+        assert_eq!(tried(&md, &["Streets of Rage II (World)"], "USA"), [694]);
+        assert_eq!(tried(&md, &["Sonic 2"], "USA"), [173808]);
+        // only when none of the names is known: ScreenScraper's says it is
+        // another game
+        assert_eq!(tried(&md, &["Sonic 2", "Sonic the Hedgehog 2"], "USA"), [142]);
+        // so does a game that is known, but without a picture
+        assert!(tried(&md, &["Sonic 2", "The Jungle Book"], "USA").is_empty());
+        // another one goes on after the title, and is as well known
+        let ecco = |dolphin: &str| Lookup::new(vec![games(&[(4354, "Ecco: The Tides of Time|Ecco the Dolphin II", "Japan, Europe", "Japan"), (2900, "Ecco the Dolphin", dolphin, "Europe")])]);
+        assert!(tried(&ecco("Japan, Europe"), &["Ecco"], "USA").is_empty());
+        assert_eq!(tried(&ecco("Japan"), &["Ecco (USA)"], "USA"), [4354]);
+        // a title in two scripts
+        assert_eq!(tried(&md, &["怒之铁拳 Streets of Rage 2"], "USA"), [694]);
+        // without the subtitle it is a guess, the window says so; a number
+        // that is written another way is none
+        let sure = |l: &Lookup, name: &str| l.sure(&[name.to_string()]);
+        assert!(!sure(&psx, "Crash Bandicoot 3") && !sure(&md, "Sonic 2") && !sure(&md, "Contra"));
+        assert!(sure(&psx, "Crash Bandicoot 3 - Warped (USA)") && sure(&md, "Streets of Rage II (World)"));
+        // and so it is without the "and", after everything else
+        let and = Lookup::new(vec![games(&[
+            (139875, "Lion and the King", "Europe, Germany", "Europe"),
+            (19534, "Disney's The Lion King: Simba's Mighty Adventure", "Spain, North America", "Europe"),
+            (6288, "The Ren & Stimpy Show: Veediots!", "Oceania", "Europe"),
+        ])]);
+        assert_eq!(tried(&and, &["The Lion King"], "USA"), [19534]);
+        assert_eq!(tried(&and, &["Lion & the King (Europe)"], "USA"), [139875]);
+        assert_eq!(tried(&and, &["Ren Stimpy Show - Veediots"], "USA"), [6288]);
+        assert!(!sure(&and, "The Lion King") && !sure(&and, "Ren Stimpy Show - Veediots") && sure(&and, "Lion n the King"));
+    }
+
+    #[test]
+    fn games_of_one_title_by_region_and_maker() {
+        let nes = Lookup::new(vec![games(&[
+            (219076, "Punch-Out!! (1990)|Punch-Out!! Featuring Mr. Dream", "North America", "Europe, North America"),
+            (98433, "Punch-Out!! (1987)|Punch Out!! Gold Edition", "Japan", "Japan, Asia"),
+            (1424, "Tetris|Tetris Nintendo", "Australia, North America", "North America"),
+            (25703, "Tetris: The Soviet Mind Game|Tetris (Tengen)", "North America", "North America"),
+            (248844, "Ms. Pac-Man (Tengen)", "North America", "North America"),
+            (2820, "Ms. Pac-Man (Namco)", "North America", "North America"),
+        ])]);
+        // the one with pictures from there
+        assert_eq!(tried(&nes, &["Punch-Out!! (USA)"], "Japan"), [219076]);
+        assert_eq!(tried(&nes, &["Punch-Out!! (Europe)"], "Japan"), [219076]);
+        assert_eq!(tried(&nes, &["Punch-Out!! (Japan) (Gold Edition)"], "USA"), [98433]);
+        assert_eq!(tried(&nes, &["Punch-Out!!"], "USA"), [219076]);
+        assert!(tried(&nes, &["Ms. Pac-Man (USA)"], "USA").is_empty());
+        // (of games that have it as another name it says too little)
+        let gb = Lookup::new(vec![games(&[
+            (18336, "The Bugs Bunny Crazy Castle|Mickey Mouse", "Japan, North America, Germany, Europe", "North America, North America"),
+            (18328, "The Bugs Bunny Crazy Castle 2|Hugo|Mickey Mouse", "North America, Japan, Japan", "Brazil, North America"),
+        ])]);
+        assert!(tried(&gb, &["Mickey Mouse (Europe)"], "Europe").is_empty());
+        let cpc = Lookup::new(vec![games(&[
+            (211123, "Renegade (Kuma Computers)", "Europe", "Europe"),
+            (28300, "Renegade (Imagine Software)", "Europe, United Kingdom, Spain", "Europe, Spain"),
+            (1, "Frogger (Parker Brothers)", "North America", ""),
+            (2, "Frogger (Sega)", "", "Spain"),
+        ])]);
+        // LaunchBox writes the maker's name out
+        assert_eq!(tried(&cpc, &["Renegade (1987)(Imagine)"], "Europe"), [28300]);
+        assert_eq!(tried(&cpc, &["Renegade (1985)(Kuma)"], "Europe"), [211123]);
+        assert!(tried(&cpc, &["Renegade (1986)(Taito Computers)"], "Europe").is_empty());
+        // made by none of them: the region doesn't make it one of theirs
+        assert_eq!(tried(&cpc, &["Frogger (Spain)"], "Europe"), [2]);
+        assert!(tried(&cpc, &["Frogger (Sierra) (Spain)"], "Europe").is_empty());
+        let c64 = Lookup::new(vec![games(&[
+            (152627, "Gotcha¡|Gotcha!", "Europe", ""),
+            (152630, "Gotcha!(Doug Smoak)|Gotcha|Money Grabber", "North America", "Norway"),
+        ])]);
+        assert_eq!(tried(&c64, &["Gotcha! (Europe)"], "USA"), [152627]);
+        let zx = Lookup::new(vec![games(&[
+            (103427, "The Sentinel", "Europe", "Europe"),
+            (463976, "Sentinel", "Europe", "Europe"),
+        ])]);
+        assert_eq!(tried(&zx, &["Sentinel, The (Europe)"], "USA"), [103427]);
+        assert_eq!(tried(&zx, &["Sentinel (Europe)"], "USA"), [463976]);
+        // a game with a mere screen of it, and a tag that the file does not have
+        let mut msx = games(&[
+            (118562, "Ouke no Tani: El Giza no Fuuin|King's Valley II", "Japan", "Japan"),
+            (209095, "King's Valley II (Game Edit Contest)", "", ""),
+        ]);
+        msx[1].titles.push("title.png".into());
+        let msx = Lookup::new(vec![msx]);
+        assert_eq!(tried(&msx, &["King's Valley II (Japan)"], "USA"), [118562]);
+        assert!(tried(&msx, &["King's Valley II (Game Edit Contest) (Japan)"], "USA").is_empty());
+        assert!(same_maker("imagine", "imagine software") && same_maker("cp verlag - magic disk 64", "cp verlag"));
+        assert!(same_maker("telegames usa", "telegames") && !same_maker("hi-tec software", "software projects"));
+        assert!(!same_maker("arcade time & fun", "tini arcade") && !same_maker("gold edition", "limited edition") && !same_maker("disc 1", "disc 2") && !same_maker("rev a", "rev b"));
+        for tag in ["europe", "usa, europe", "1987", "1987-05-12", "side a", "disc 1 of 2", "unl", "en,fr,de", "rev 1"] {
+            assert_eq!(maker(tag), None, "{tag}");
+        }
+        for name in ["Renegade (1987)(Imagine)[a]", "Space Invaders (19xx)(Psion Software)", "Ys (1987-06-21)(Falcom)(JP)", "Frogger (Sierra) (USA)"] {
+            assert!(says_maker(name), "{name}");
+        }
+        for name in ["Tetris (USA) (Tengen)", "Punch-Out!! (Japan) (Translated En)", "Rayman (Europe) (Disc 1)", "Blackjack (1982)(-)(US)", "Joust (Proto) (USA)"] {
+            assert!(!says_maker(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn pokemon_by_their_versions() {
+        let gb = Lookup::new(vec![games(&[
+            (2356, "Pokémon Red Version|Pocket Monsters: Aka|Pokémon Red", "North America, Italy, Japan", "Europe, Japan"),
+            (128628, "Pokémon Red++|Pokemon Red Plus Plus|Pokemon Red Version++", "North America", ""),
+            (2357, "Pokémon Blue Version|Pokémon: Blaue Edition", "Spain, North America", "North America"),
+            (453502, "Pocket Monsters Ao|Pokemon Blue", "Japan", ""),
+            (2359, "Pokémon Yellow Version", "North America", "North America"),
+        ])]);
+        for (name, game) in [("Pokemon Red", 2356), ("Pokemon Blue (UE) [S][!]", 2357), ("Pokemon Yellow", 2359), ("Pokemon - Red Version (USA, Europe)", 2356)] {
+            assert_eq!(tried(&gb, &[name], "USA"), [game], "{name}");
+        }
+        assert_eq!(tried(&gb, &["Pokemon Red++"], "USA"), [128628]);
+        assert_eq!(tried(&gb, &["Pocket Monsters - Ao (Japan)"], "USA"), [453502]);
+    }
+
+    #[test]
+    fn a_game_of_the_other_game_boy() {
+        let mut gb = Lookup::new(vec![games(&[
+            (10616, "Tetris|Gameboy Tetris", "North America", "Europe"),
+            (3176, "Donkey Kong Land 2", "Europe", ""),
+            (1, "Disney's Tarzan", "", "-"),
+            (165402, "Pokémon Gold Version (Spaceworld 1997 Demo)|Pocket Monsters Kin", "Japan", ""),
+            (3, "Kirby (Proto)", "Japan", ""),
+        ])]);
+        gb.sister = Some(Box::new(Lookup::new(vec![games(&[
+            (2360, "Pokémon Gold Version|Pocket Monsters: Kin", "Japan, North America", "Japan"),
+            (8657, "Tetris DX", "North America, Japan", "North America"),
+            (8625, "The Legend of Zelda: Link's Awakening DX", "North America, Japan", "Japan"),
+            (2, "Donkey Kong Land 2", "", "-"),
+            (25448, "Tarzan", "-", "-"),
+        ])])));
+        assert_eq!(tried(&gb, &["Tetris DX (World) (SGB Enhanced)"], "USA"), [8657]);
+        assert_eq!(tried(&gb, &["Zelda no Densetsu", "Legend of Zelda, The - Link's Awakening DX (USA)"], "USA"), [8625]);
+        assert_eq!(tried(&gb, &["Tetris (World)"], "USA"), [10616]);
+        // known here, if only by its box: not the other one's photo
+        assert_eq!(tried(&gb, &["Donkey Kong Land 2 (USA)"], "USA"), [3176]);
+        // that one, or the one here called nearly so?
+        assert!(tried(&gb, &["Tarzan (USA)"], "USA").is_empty());
+        // only a demo is known here
+        assert_eq!(tried(&gb, &["Pokemon Gold"], "USA"), [2360]);
+        assert_eq!(tried(&gb, &["Pokemon - Gold Version (Demo) (Japan)"], "USA"), [165402]);
+        assert_eq!(tried(&gb, &["Kirby (USA)"], "USA"), [3]);
+        assert_eq!((sister("gb"), sister("gbc"), sister("nes")), (Some("gbc"), Some("gb"), None));
+
+        // the lists of both are read
+        let cache = temp_dir("lb-sister");
+        let index = cache.join("launchbox").join("index");
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(index.join("Nintendo_Game_Boy.tsv"), "10616\tTetris\t=t.png\n").unwrap();
+        std::fs::write(index.join("Nintendo_Game_Boy_Color.tsv"), "8657\tTetris DX\t=dx.png\n").unwrap();
+        let s = Session::new(cache.clone());
+        let front = |folder: &str, name: &str| s.image_url_for(folder, &[name.to_string()], Kind::Box, &[]).is_some();
+        assert!(front("gb", "Tetris DX (World)") && front("gbc", "Tetris DX (World)") && front("gbc", "Tetris (World)"));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// Entries that have a title or a play screen only.
+    #[test]
+    fn screens_do_not_hide_a_box() {
+        let mut l = games(&[(1, "Zanac", "", ""), (2, "Zanac", "Japan", ""), (3, "Zanac", "", "Japan"), (4, "Zanac EX", "", "")]);
+        l[0].titles.push("title.png".into());
+        l[3].plays.push("play.png".into());
+        let l = Lookup::new(vec![l]);
+        let id = |g: Option<&Game>| g.map(|g| g.id.clone());
+        assert_eq!(id(l.find("Zanac", &[])).as_deref(), Some("2"));
+        assert_eq!(id(l.ask("Zanac", &[], has_photo, has_photo)).as_deref(), Some("3"));
+        // which of the two is it whose photo that is?
+        assert_eq!(id(l.find_media("Zanac", &[])), None);
+        // a screen is still found, for the systems that show one
+        assert_eq!(id(l.find("Zanac EX", &[])).as_deref(), Some("4"));
+        assert!(l.find_media("Zanac EX", &[]).is_none());
+    }
+
+    /// The user said which game it is: a title that two games have doesn't.
+    #[test]
+    fn a_picked_game_by_the_names_that_tell_it() {
+        let cache = temp_dir("lb-picked");
+        let index = cache.join("launchbox").join("index");
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(
+            index.join("Nintendo_Entertainment_System.tsv"),
+            "1424\tTetris|Tetris Nintendo\t=a\t\t=b\n25703\tTetris: The Soviet Mind Game|Tetris (Tengen)\t=c\t\t=d\n\
+             98523\tTetris (Bullet-Proof Software)\t=e\t\t=f\n122\tContra\t=g\t\t=h\n",
+        )
+        .unwrap();
+        let s = Session::new(cache.clone());
+        let telling = |folder: &str, names: &[&str]| s.telling(folder, names.iter().map(|n| n.to_string()).collect());
+        assert!(telling("nes", &["Tetris"]).is_empty());
+        assert_eq!(telling("nes", &["Tetris", "Contra", "Probotector"]), ["Contra", "Probotector"]);
+        // unless a tag says whose it is
+        assert_eq!(telling("nes", &["Tetris (1989)(Tengen)", "Tetris (Nintendo)"]), ["Tetris (1989)(Tengen)"]);
+        assert_eq!(telling("nes", &["Tetris: The Soviet Mind Game"]), ["Tetris: The Soviet Mind Game"]);
+        // no list of this system: nothing known against it
+        assert_eq!(telling("snes", &["Tetris"]), ["Tetris"]);
+        assert!(s.knows("nes", &["Contra 3".into(), "Contra (USA)".into()]) && !s.knows("nes", &["Contra Hard Corps".into()]));
+        assert!(!s.knows("snes", &["Contra".into()]));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     #[test]
     fn platforms_table() {
         assert_eq!(platforms("nes"), ["Nintendo Entertainment System"]);
@@ -1601,6 +2163,7 @@ mod tests {
             ("7", "SNK Neo Geo AES", "Metal Slug", &[("Box - Front", "", "slug-box.png")]),
             ("8", "SNK Neo Geo MVS", "Metal Slug", &[("Cart - Front", "", "slug.png")]),
             ("9", "Arcade", "Contra", &[("Cart - Front", "", "board.png"), ("Screenshot - Game Title", "", "title.png")]),
+            ("10", "Sega Master System", "Super Tennis", &[("Cart - Front", "North America", "us-card.png"), ("Cart - Front", "Japan", "my-card.png")]),
         ]);
         let cache = temp_dir("lb-photos");
         let index = cache.join("launchbox").join("index");
@@ -1623,6 +2186,7 @@ mod tests {
         assert_eq!(urls("nes", "Contra", &["Europe"]), ["eu.png", "remake.png", "us.png"]);
         assert!(urls("nes", "Tetris", &[]).is_empty());
         assert!(urls("nes", "Gradius", &[]).is_empty());
+        assert_eq!(urls("mastersystem", "Super Tennis (Japan)", &["Japan"]), ["us-card.png"]);
         // a disk card, not the cartridge the game was elsewhere
         assert_eq!(urls("fds", "Metroid (Japan)", &[]), ["card.png"]);
         assert_eq!(urls("psx", "Rayman (Europe)", &[]), ["rayman.png"]);
@@ -1643,6 +2207,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache);
     }
 
+    /// LaunchBox's pictures of real games, in its order, as a scrape asks
+    /// for them.
+    #[test]
+    fn the_users_region_first() {
+        let first = |regions: &str, name: &str, setting: &str| -> String {
+            let pics: Vec<(String, String)> = regions.split(", ").enumerate().map(|(i, r)| (r.to_string(), format!("{i}.png"))).collect();
+            let order = crate::regions::order(&crate::regions::from_file_name(name), setting);
+            let prefs = boxart_match::region_prefs(&order);
+            let out = best_first(&pics, name, &prefs);
+            assert_eq!(out.len(), pics.len(), "{name}");
+            out.iter().take(3).map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")
+        };
+        // a worldwide release
+        let wario = "Japan, North America, North America, North America";
+        assert_eq!(first(wario, "Virtual Boy Wario Land (Japan, USA)", "us"), "North America, North America, North America");
+        assert_eq!(first(wario, "Virtual Boy Wario Land (Japan, USA)", "eu"), "North America, North America, North America");
+        assert_eq!(first(wario, "Virtual Boy Wario Land (Japan, USA)", "jp"), "Japan, North America, North America");
+        assert_eq!(first(wario, "Virtual Boy Wario Land (Japan)", "us"), "Japan, North America, North America");
+        let sonic = "North America, Europe, World, Japan";
+        assert_eq!(first(sonic, "Sonic The Hedgehog (USA, Europe)", "us"), "North America, Europe, World");
+        assert_eq!(first(sonic, "Sonic The Hedgehog (USA, Europe)", "fr"), "Europe, North America, World");
+        // the file's name says nothing, but its checksum (No-Intro's name)
+        let prefs = ["USA", "World", "Europe", "Japan"].map(String::from);
+        let pics = [("Japan".to_string(), "jp.png".to_string()), ("North America".to_string(), "us.png".to_string())];
+        assert_eq!(best_first(&pics, "Super Metroid (Japan, USA) (En,Ja)", &prefs)[0].1, "us.png");
+        // a European game: the user's country, then what is in English
+        let world = "United Kingdom, Europe, Germany, Australia, Spain, France, North America, Japan, Japan, Brazil";
+        assert_eq!(first(world, "Super Mario World (Europe) (Rev 1)", "us"), "Europe, United Kingdom, Australia");
+        assert_eq!(first(world, "Super Mario World (Europe) (Rev 1)", "fr"), "France, Europe, United Kingdom");
+        assert_eq!(first(world, "Super Mario World (Germany)", "fr"), "Germany, Europe, United Kingdom");
+        assert_eq!(first("Spain, United Kingdom, North America, Japan, The Netherlands", "Secret of Mana (Europe)", "us"), "United Kingdom, Spain, The Netherlands");
+        assert_eq!(first("Germany, France, Germany, Europe, North America, Japan, Japan", "Terranigma (Europe)", "eu"), "Europe, Germany, France");
+        // the names LaunchBox has for some
+        assert_eq!(first("Spain, The Netherlands, Europe", "Terranigma (Europe)", "nl"), "The Netherlands, Europe, Spain");
+        assert_eq!(first("Canada, North America, Spain", "Super Mario World (USA)", "us"), "North America, Canada, Spain");
+        assert_eq!(first("Japan, South America, Brazil", "Sonic The Hedgehog (Brazil)", "us"), "Brazil, South America, Japan");
+    }
+
     #[test]
     fn computers_and_screens() {
         let data = photos(&[
@@ -1661,6 +2263,11 @@ mod tests {
                 ("Cart - Front", "", "bd-tape.png"),
             ]),
             ("4", "Commodore 64", "Paradroid", &[("Screenshot - Gameplay", "", "paradroid-play.png")]),
+            ("10", "Sinclair ZX Spectrum", "Manic Miner 4", &[
+                ("Screenshot - Game Title", "", "mm4-title.png"),
+                ("Screenshot - Gameplay", "", "mm4-play.png"),
+            ]),
+            ("11", "Microsoft MSX", "Zanac EX", &[("Screenshot - Game Title", "", "zanac-title.png")]),
             // a Game & Watch: the screen, and no photo (it shows the unit)
             ("5", "Nintendo Game & Watch", "Fire", &[
                 ("Cart - Front", "", "fire-unit.png"),
@@ -1709,6 +2316,9 @@ mod tests {
         assert_eq!(pic("c64", "Boulder Dash", Kind::Play).as_deref(), Some("bd-play.png"));
         assert_eq!(pic("c64", "Paradroid", Kind::Play).as_deref(), Some("paradroid-play.png"));
         assert_eq!(pic("c64", "Paradroid", Kind::Title), None);
+        assert_eq!(pic("zxspectrum", "Manic Miner 4", Kind::Title).as_deref(), Some("mm4-title.png"));
+        assert_eq!(pic("zxspectrum", "Manic Miner 4", Kind::Play).as_deref(), Some("mm4-play.png"));
+        assert_eq!(pic("msx1", "Zanac EX", Kind::Title).as_deref(), Some("zanac-title.png"));
         assert!(urls("gw", "Fire").is_empty());
         assert_eq!(pic("gw", "Fire", Kind::Play).as_deref(), Some("fire-play.png"));
         assert_eq!(pic("nes", "Contra", Kind::Box).as_deref(), Some("contra-box.png"));
@@ -1716,11 +2326,14 @@ mod tests {
         assert_eq!(pic("nes", "Contra", Kind::Title), None);
         assert_eq!(pic("nes", "Gradius", Kind::Play), None);
 
-        // an index of the version before this one (five columns, without
-        // these platforms) is not this one's: it is made again
+        // an index of a version before this one (without these platforms, or
+        // without these screens) is not this one's: it is made again
         assert!(has_photos(&cache));
-        std::fs::rename(index.join(LAYOUT), index.join("layout-2")).unwrap();
-        assert!(!has_photos(&cache));
+        for old in ["layout-2", "layout-3"] {
+            std::fs::rename(index.join(LAYOUT), index.join(old)).unwrap();
+            assert!(!has_photos(&cache), "{old}");
+            std::fs::rename(index.join(old), index.join(LAYOUT)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&cache);
     }
 
@@ -1750,23 +2363,23 @@ mod tests {
         let net = net::Net::new().unwrap();
         let cancel = AtomicBool::new(false);
         let progress = |_m: String| {};
-        // no index, no download: false at once
-        assert!(!ensure(&net, &cache, &progress, &cancel, false).await);
+        // no index, no download: an Err at once
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_err());
         // an existing (stale: no stamp) index is used as it is
         let index = cache.join("launchbox").join("index");
         std::fs::create_dir_all(&index).unwrap();
         std::fs::write(index.join("x.tsv"), "x").unwrap();
-        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_ok());
         // cancelled on entry: the existing index, no request
         let cancelled = AtomicBool::new(true);
-        assert!(ensure(&net, &cache, &progress, &cancelled, true).await);
+        assert!(ensure(&net, &cache, &progress, &cancelled, true).await.is_ok());
         std::fs::remove_dir_all(&index).unwrap();
-        assert!(!ensure(&net, &cache, &progress, &cancelled, true).await);
+        assert!(ensure(&net, &cache, &progress, &cancelled, true).await.is_err());
         // index.old alone is restored on startup
         let old = cache.join("launchbox").join("index.old");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("y.tsv"), "y").unwrap();
-        assert!(ensure(&net, &cache, &progress, &cancel, false).await);
+        assert!(ensure(&net, &cache, &progress, &cancel, false).await.is_ok());
         assert!(index.join("y.tsv").is_file());
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&cache);
@@ -1783,8 +2396,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let started = std::time::Instant::now();
         let ok = ensure(&net, &cache, &|m: String| println!("{m}"), &cancel, true).await;
-        println!("ensure -> {ok} in {:?}", started.elapsed());
-        assert!(ok && has_index(&cache));
+        println!("ensure -> {ok:?} in {:?}", started.elapsed());
+        assert!(ok.is_ok() && has_index(&cache));
         for name in ["Nintendo_Entertainment_System.tsv", "Arcade.tsv"] {
             let text =
                 std::fs::read_to_string(cache.join("launchbox").join("index").join(name)).unwrap();

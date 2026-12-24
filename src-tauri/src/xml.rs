@@ -1,131 +1,201 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A small XML reader and writer for gamelist.xml: elements, attributes,
-//! text, CDATA, comments and processing instructions, with the five named
-//! entities and numeric character references. Enough to read any
-//! EmulationStation / RecalBox gamelist and to write one back with every
-//! element it does not know kept as it was.
+//! What of XML a gamelist.xml needs, read the way the X7 Game frontend reads
+//! it (x7-frontend gamelist.c): there is no parser there. The tags are looked
+//! for in the raw text, an element's text ends at the next '<', and what is
+//! damaged or unknown is passed over instead of making the whole file
+//! unreadable.
+//!
+//! All of it works on bytes and hands out places in the file: a list is
+//! changed at those places (gamelist.rs), never written out anew.
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Node {
-    Element(Element),
-    Text(String),
-    CData(String),
-    Comment(String),
-    /// <?...?> and <!DOCTYPE ...>, kept verbatim
-    Raw(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Element {
-    pub name: String,
-    pub attrs: Vec<(String, String)>,
-    pub children: Vec<Node>,
-}
-
-impl Element {
-    pub fn new(name: &str) -> Self {
-        Element { name: name.to_string(), ..Default::default() }
-    }
-
-    pub fn elements(&self) -> impl Iterator<Item = &Element> {
-        self.children.iter().filter_map(|n| match n {
-            Node::Element(e) => Some(e),
-            _ => None,
-        })
-    }
-
-    pub fn child(&self, name: &str) -> Option<&Element> {
-        self.elements().find(|e| e.name == name)
-    }
-
-    /// the text of the element: its text and CDATA children joined
-    pub fn text(&self) -> String {
-        let mut s = String::new();
-        for n in &self.children {
-            match n {
-                Node::Text(t) | Node::CData(t) => s.push_str(t),
-                _ => {}
-            }
-        }
-        s
-    }
-
-    pub fn child_text(&self, name: &str) -> Option<String> {
-        self.child(name).map(|e| e.text())
-    }
-
-    /// set <name>text</name>: the first such child gets the text, or a new
-    /// child is added at the end
-    pub fn set_child_text(&mut self, name: &str, text: &str) {
-        for n in &mut self.children {
-            if let Node::Element(e) = n {
-                if e.name == name {
-                    e.children = vec![Node::Text(text.to_string())];
-                    return;
+/// The '>' that ends the tag at `p`. None: another '<' or the end comes
+/// first (damaged). Attributes may hold quoted '>'s.
+pub fn tag_end(s: &[u8], p: usize, end: usize) -> Option<usize> {
+    let mut quote = 0u8;
+    for (i, &c) in s[..end].iter().enumerate().skip(p) {
+        match c {
+            _ if quote != 0 => {
+                if c == quote {
+                    quote = 0;
                 }
             }
+            b'"' | b'\'' => quote = c,
+            b'>' => return Some(i),
+            b'<' => return None,
+            _ => {}
         }
-        let mut e = Element::new(name);
-        e.children.push(Node::Text(text.to_string()));
-        self.children.push(Node::Element(e));
     }
+    None
+}
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-    }
+/// Does the tag whose name starts at `p` (after the '<' or "</") have that
+/// name?
+fn tag_is(s: &[u8], p: usize, end: usize, name: &str) -> bool {
+    let n = p + name.len();
+    n < end && &s[p..n] == name.as_bytes() && matches!(s[n], b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+}
 
-    pub fn set_attr(&mut self, name: &str, value: &str) {
-        if let Some(a) = self.attrs.iter_mut().find(|(k, _)| k == name) {
-            a.1 = value.to_string();
+const CDATA: &[u8] = b"<![CDATA[";
+
+pub fn find(s: &[u8], p: usize, end: usize, what: &[u8]) -> Option<usize> {
+    s.get(p..end)?.windows(what.len()).position(|w| w == what).map(|i| p + i)
+}
+
+/// The place after the CDATA section at `p`, or `end` when it is not closed.
+fn cdata_end(s: &[u8], p: usize, end: usize) -> usize {
+    find(s, p + CDATA.len(), end, b"]]>").map_or(end, |c| c + 3)
+}
+
+/// The '<' of the next tag for which `is` says yes, from `p` on. What stands
+/// in a CDATA section is text, not tags.
+fn find_tag(s: &[u8], mut p: usize, end: usize, is: impl Fn(usize) -> bool) -> Option<usize> {
+    while p < end {
+        p += s[p..end].iter().position(|&c| c == b'<')?;
+        if s[p..end].starts_with(CDATA) {
+            p = cdata_end(s, p, end);
+        } else if is(p + 1) {
+            return Some(p);
         } else {
-            self.attrs.push((name.to_string(), value.to_string()));
+            p += 1;
         }
     }
+    None
 }
 
-/// decode the entities of raw text; an unknown entity stays as written
-pub fn decode(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let semi = rest[..rest.len().min(12)].find(';');
-        let Some(semi) = semi else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let ent = &rest[1..semi];
-        let ch = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+/// The '<' of the next opening tag with one of the names.
+pub fn find_open(s: &[u8], p: usize, end: usize, names: &[&str]) -> Option<usize> {
+    find_tag(s, p, end, |at| names.iter().any(|n| tag_is(s, at, end, n)))
+}
+
+/// The closing tag of that name: its '<' and the place after its '>'.
+pub fn find_close(s: &[u8], p: usize, end: usize, name: &str) -> Option<(usize, usize)> {
+    let at = find_tag(s, p, end, |at| at < end && s[at] == b'/' && tag_is(s, at + 1, end, name))?;
+    Some((at, tag_end(s, at + 1, end)? + 1))
+}
+
+/// A child element: from the '<' of its opening tag to the end of its text,
+/// and what comes after (a closing tag of its own, or not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Child {
+    pub open: usize,
+    /// its raw text
+    pub text: (usize, usize),
+    /// the place after the element: after its closing tag, else after its
+    /// text
+    pub end: usize,
+    pub closed: bool,
+}
+
+/// The elements the app writes. None is part of another one: what lies
+/// between them and a closing tag further on belongs to something else (a
+/// piece of the file is lost).
+const OURS: [&str; 9] =
+    ["path", "name", "desc", "rating", "releasedate", "developer", "publisher", "genre", "players"];
+
+/// The first element of that name between `p` and `end`. Its text ends at the
+/// next '<' that opens no complete CDATA section.
+pub fn child(s: &[u8], p: usize, end: usize, name: &str) -> Option<Child> {
+    let open = find_open(s, p, end, &[name])?;
+    let from = tag_end(s, open + 1, end)? + 1;
+    if s[from - 2] == b'/' {
+        // <desc/>
+        return Some(Child { open, text: (from, from), end: from, closed: true });
+    }
+    let mut to = from;
+    loop {
+        to += s[to..end].iter().position(|&c| c == b'<').unwrap_or(end - to);
+        if !s[to..end].starts_with(CDATA) || find(s, to, end, b"]]>").is_none() {
+            break;
+        }
+        to = cdata_end(s, to, end);
+    }
+    let close = find_close(s, to, find_open(s, to, end, &OURS).unwrap_or(end), name);
+    Some(Child { open, text: (from, to), end: close.map_or(to, |c| c.1), closed: close.is_some() })
+}
+
+/// The file with its comments blanked out (nothing else moves), and where
+/// reading it ends: a comment or a CDATA section that is never closed ends
+/// the file.
+pub fn blank_comments(s: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = s.to_vec();
+    let mut p = 0;
+    while let Some(i) = s[p..].iter().position(|&c| c == b'<') {
+        p += i;
+        if s[p..].starts_with(CDATA) {
+            let Some(q) = find(s, p + CDATA.len(), s.len(), b"]]>") else { return (out, p) };
+            p = q + 3;
+        } else if s[p..].starts_with(b"<!--") {
+            let Some(q) = find(s, p + 4, s.len(), b"-->") else { return (out, p) };
+            out[p..q + 3].fill(b' ');
+            p = q + 3;
+        } else {
+            p += 1;
+        }
+    }
+    (out, s.len())
+}
+
+/// An entity at the start of `s`: the character, and the entity's length.
+fn entity(s: &[u8]) -> Option<(char, usize)> {
+    let semi = s.iter().position(|&c| c == b';')?;
+    let c = match &s[1..semi] {
+        b"amp" => '&',
+        b"lt" => '<',
+        b"gt" => '>',
+        b"quot" => '"',
+        b"apos" => '\'',
+        [b'#', n @ ..] => {
+            let n = std::str::from_utf8(n).ok().filter(|n| !n.starts_with('+'))?;
+            let v = match n.strip_prefix(['x', 'X']) {
+                Some(h) if !h.starts_with('+') => u32::from_str_radix(h, 16),
+                Some(_) => return None,
+                None => n.parse(),
+            };
+            char::from_u32(v.ok()?).filter(|&c| c != '\0')?
+        }
+        _ => return None,
+    };
+    Some((c, semi + 1))
+}
+
+/// Raw text as text: the entities, and the CDATA sections without their
+/// brackets. A '<' that opens no complete CDATA section ends it; a '&' that
+/// is no entity stays as it is.
+pub fn decode(raw: &[u8]) -> String {
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut p = 0;
+    while p < raw.len() {
+        let rest = &raw[p..];
+        match rest[0] {
+            b'<' => {
+                if !rest.starts_with(CDATA) {
+                    break;
+                }
+                let Some(q) = find(raw, p + CDATA.len(), raw.len(), b"]]>") else { break };
+                out.extend_from_slice(&raw[p + CDATA.len()..q]);
+                p = q + 3;
             }
-            _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        match ch {
-            Some(c) if c != '\0' => {
+            b'&' => match entity(&rest[..rest.len().min(13)]) {
+                Some((c, n)) => {
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                    p += n;
+                }
+                None => {
+                    out.push(b'&');
+                    p += 1;
+                }
+            },
+            c => {
                 out.push(c);
-                rest = &rest[semi + 1..];
-            }
-            _ => {
-                out.push('&');
-                rest = &rest[1..];
+                p += 1;
             }
         }
     }
-    out.push_str(rest);
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-pub fn escape_text(s: &str) -> String {
+/// Text for an element.
+pub fn escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -140,230 +210,37 @@ pub fn escape_text(s: &str) -> String {
     o
 }
 
-fn escape_attr(s: &str) -> String {
-    escape_text(s).replace('"', "&quot;")
-}
-
-struct Parser<'a> {
-    s: &'a str,
-    i: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn rest(&self) -> &'a str {
-        &self.s[self.i..]
-    }
-
-    fn take_until(&mut self, pat: &str) -> Result<&'a str, String> {
-        match self.rest().find(pat) {
-            Some(n) => {
-                let r = &self.s[self.i..self.i + n];
-                self.i += n + pat.len();
-                Ok(r)
-            }
-            None => Err(format!("unclosed construct at byte {}", self.i)),
+/// The attribute of the opening tag at `open` (its '<'), whose '>' is at
+/// `gt`: the place of its raw value, without the quotes.
+pub fn attr(s: &[u8], open: usize, gt: usize, name: &str) -> Option<(usize, usize)> {
+    let space = |c: u8| c.is_ascii_whitespace();
+    let skip = |p: usize, f: &dyn Fn(u8) -> bool| p + s[p..gt].iter().take_while(|&&c| f(c)).count();
+    let mut p = skip(open + 1, &|c| !space(c) && c != b'/');
+    loop {
+        p = skip(p, &|c| space(c) || c == b'/');
+        if p >= gt {
+            return None;
         }
-    }
-
-    fn skip_ws(&mut self) {
-        let r = self.rest();
-        let t = r.trim_start();
-        self.i += r.len() - t.len();
-    }
-
-    fn name(&mut self) -> Result<String, String> {
-        let r = self.rest();
-        let n = r
-            .find(|c: char| c.is_whitespace() || c == '>' || c == '/' || c == '=')
-            .unwrap_or(r.len());
-        if n == 0 {
-            return Err(format!("expected a name at byte {}", self.i));
+        let n = p;
+        p = skip(p, &|c| !space(c) && c != b'=');
+        let here = &s[n..p] == name.as_bytes();
+        p = skip(p, &space);
+        if p >= gt || s[p] != b'=' {
+            continue; // an attribute without a value
         }
-        self.i += n;
-        Ok(r[..n].to_string())
-    }
-
-    /// after "<": an element (start tag, attributes, children, end tag)
-    fn element(&mut self) -> Result<Element, String> {
-        let name = self.name()?;
-        let mut el = Element::new(&name);
-        loop {
-            self.skip_ws();
-            let r = self.rest();
-            if r.starts_with("/>") {
-                self.i += 2;
-                return Ok(el);
-            }
-            if r.starts_with('>') {
-                self.i += 1;
-                break;
-            }
-            if r.is_empty() {
-                return Err("unexpected end in a tag".into());
-            }
-            let an = self.name()?;
-            self.skip_ws();
-            if !self.rest().starts_with('=') {
-                // an attribute without a value: keep it empty
-                el.attrs.push((an, String::new()));
-                continue;
-            }
-            self.i += 1;
-            self.skip_ws();
-            let q = self.rest().chars().next().ok_or("unexpected end")?;
-            if q != '"' && q != '\'' {
-                return Err(format!("unquoted attribute at byte {}", self.i));
-            }
-            self.i += 1;
-            let v = self.take_until(if q == '"' { "\"" } else { "'" })?;
-            el.attrs.push((an, decode(v)));
+        p = skip(p + 1, &space);
+        if p >= gt {
+            return None;
         }
-        el.children = self.content(Some(&name))?;
-        Ok(el)
-    }
-
-    /// nodes until the end tag of `parent` (or the end of the input)
-    fn content(&mut self, parent: Option<&str>) -> Result<Vec<Node>, String> {
-        let mut nodes = Vec::new();
-        loop {
-            let r = self.rest();
-            if r.is_empty() {
-                return match parent {
-                    None => Ok(nodes),
-                    Some(p) => Err(format!("<{p}> is not closed")),
-                };
-            }
-            if !r.starts_with('<') {
-                let n = r.find('<').unwrap_or(r.len());
-                nodes.push(Node::Text(decode(&r[..n])));
-                self.i += n;
-                continue;
-            }
-            if r.starts_with("<!--") {
-                self.i += 4;
-                let c = self.take_until("-->")?;
-                nodes.push(Node::Comment(c.to_string()));
-            } else if r.starts_with("<![CDATA[") {
-                self.i += 9;
-                let c = self.take_until("]]>")?;
-                nodes.push(Node::CData(c.to_string()));
-            } else if r.starts_with("<?") {
-                self.i += 2;
-                let c = self.take_until("?>")?;
-                nodes.push(Node::Raw(format!("<?{c}?>")));
-            } else if r.starts_with("<!") {
-                self.i += 2;
-                let c = self.take_until(">")?;
-                nodes.push(Node::Raw(format!("<!{c}>")));
-            } else if r.starts_with("</") {
-                self.i += 2;
-                let n = self.name()?;
-                self.skip_ws();
-                if !self.rest().starts_with('>') {
-                    return Err(format!("bad end tag </{n}"));
-                }
-                self.i += 1;
-                return match parent {
-                    Some(p) if p == n => Ok(nodes),
-                    Some(p) => Err(format!("</{n}> closes <{p}>")),
-                    None => Err(format!("stray </{n}>")),
-                };
-            } else {
-                self.i += 1;
-                nodes.push(Node::Element(self.element()?));
-            }
+        let (from, to) = match s[p] {
+            q @ (b'"' | b'\'') => (p + 1, skip(p + 1, &|c| c != q)),
+            _ => (p, skip(p, &|c| !space(c))),
+        };
+        if here {
+            return Some((from, to));
         }
+        p = (to + usize::from(from > p)).min(gt);
     }
-}
-
-/// Parse a whole document: the top-level nodes (declaration, comments,
-/// the root element).
-pub fn parse(src: &str) -> Result<Vec<Node>, String> {
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let mut p = Parser { s: src, i: 0 };
-    p.content(None)
-}
-
-fn only_text(e: &Element) -> bool {
-    e.children
-        .iter()
-        .all(|n| matches!(n, Node::Text(_) | Node::CData(_)))
-}
-
-fn open_tag(e: &Element) -> String {
-    let mut s = format!("<{}", e.name);
-    for (k, v) in &e.attrs {
-        s.push_str(&format!(" {k}=\"{}\"", escape_attr(v)));
-    }
-    s.push('>');
-    s
-}
-
-fn write_el(e: &Element, depth: usize, out: &mut String) {
-    let ind = "\t".repeat(depth);
-    out.push_str(&ind);
-    out.push_str(&open_tag(e));
-    if only_text(e) {
-        for n in &e.children {
-            match n {
-                Node::Text(t) => out.push_str(&escape_text(t)),
-                Node::CData(t) => out.push_str(&format!("<![CDATA[{t}]]>")),
-                _ => {}
-            }
-        }
-        out.push_str(&format!("</{}>", e.name));
-        return;
-    }
-    out.push('\n');
-    let ind1 = "\t".repeat(depth + 1);
-    for n in &e.children {
-        match n {
-            Node::Element(c) => {
-                write_el(c, depth + 1, out);
-                out.push('\n');
-            }
-            Node::Text(t) => {
-                let t = t.trim();
-                if !t.is_empty() {
-                    out.push_str(&ind1);
-                    out.push_str(&escape_text(t));
-                    out.push('\n');
-                }
-            }
-            Node::CData(t) => {
-                out.push_str(&ind1);
-                out.push_str(&format!("<![CDATA[{t}]]>\n"));
-            }
-            Node::Comment(c) => {
-                out.push_str(&ind1);
-                out.push_str(&format!("<!--{c}-->\n"));
-            }
-            Node::Raw(r) => {
-                out.push_str(&ind1);
-                out.push_str(r);
-                out.push('\n');
-            }
-        }
-    }
-    out.push_str(&ind);
-    out.push_str(&format!("</{}>", e.name));
-}
-
-/// Write a document: the XML declaration, the comments that stood before
-/// the root, the root indented with tabs (as the X7 Game frontend writes).
-pub fn write(top: &[Node]) -> String {
-    let mut out = String::from("<?xml version=\"1.0\"?>\n");
-    for n in top {
-        match n {
-            Node::Comment(c) => out.push_str(&format!("<!--{c}-->\n")),
-            Node::Element(e) => {
-                write_el(e, 0, &mut out);
-                out.push('\n');
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -371,29 +248,78 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip() {
-        let src = "<?xml version=\"1.0\"?>\n<!-- hi -->\n<gameList>\n<game id=\"1\"><path>./a &amp; b.zip</path><name>A &#233;<![CDATA[<x>]]></name><image/></game>\n</gameList>";
-        let doc = parse(src).unwrap();
-        let root = doc.iter().find_map(|n| match n { Node::Element(e) => Some(e), _ => None }).unwrap();
-        let g = root.child("game").unwrap();
-        assert_eq!(g.child_text("path").unwrap(), "./a & b.zip");
-        assert_eq!(g.child_text("name").unwrap(), "A é<x>");
-        assert_eq!(g.attr("id"), Some("1"));
-        let out = write(&doc);
-        assert!(out.contains("<!-- hi -->"));
-        assert!(out.contains("\t\t<path>./a &amp; b.zip</path>"));
-        assert!(out.contains("</gameList>"));
-        let again = parse(&out).unwrap();
-        let root2 = again.iter().find_map(|n| match n { Node::Element(e) => Some(e), _ => None }).unwrap();
-        let g2 = root2.child("game").unwrap();
-        assert_eq!(g2.child_text("path").unwrap(), "./a & b.zip");
-        assert_eq!(g2.child_text("name").unwrap(), "A é<x>");
-        assert_eq!(write(&again), out);
+    fn text_like_the_console() {
+        let d = |s: &str| decode(s.as_bytes());
+        assert_eq!(d("Tom &amp; Jerry &lt;3 &quot;x&quot; &apos;y&apos;"), "Tom & Jerry <3 \"x\" 'y'");
+        assert_eq!(d("&#233;&#xE9;&#X1F3AE;"), "éé🎮");
+        assert_eq!(d("A<![CDATA[ <&amp;> ]]>B"), "A <&amp;> B");
+        // no entity: it stays; a '<' ends the text
+        assert_eq!(d("R&D &foo; &#0; &#xD800; &#+5; & "), "R&D &foo; &#0; &#xD800; &#+5; & ");
+        assert_eq!(d("I <3 this one"), "I ");
+        assert_eq!(d("I <![CDATA[ never closed"), "I ");
+        // every place a letter of two, three or four bytes can have after a '&'
+        for c in ['é', '’', '作', '🎮'] {
+            for n in 0..14 {
+                let s = format!("a & {}{c}; b", "x".repeat(n));
+                assert_eq!(d(&s), s);
+                assert_eq!(d(&s.replace('&', "&amp;")), s);
+            }
+        }
+        for s in ["a & b <c> \"d\" 'e' é作🎮", "&amp;", "]]>", "\ttab\r\nline"] {
+            assert_eq!(d(&escape(s)), s);
+        }
+        assert_eq!(escape("a\u{1}b\u{0}c"), "abc");
     }
 
     #[test]
-    fn errors() {
-        assert!(parse("<a><b></a>").is_err());
-        assert!(parse("<a>").is_err());
+    fn tags() {
+        let s = b"<a><name x='>'>N<![CDATA[</name>]]>M</name ><names>x</names><desc/><path>P<b>q</b></path></a>";
+        let get = |n: &str| child(s, 0, s.len(), n).map(|c| (decode(&s[c.text.0..c.text.1]), c.closed));
+        assert_eq!(get("name"), Some(("N</name>M".into(), true)));
+        assert_eq!(get("names"), Some(("x".into(), true)));
+        assert_eq!(get("desc"), Some((String::new(), true)));
+        // the text ends at the '<', the element at its closing tag
+        assert_eq!(get("path"), Some(("P".into(), true)));
+        let c = child(s, 0, s.len(), "path").unwrap();
+        assert_eq!(&s[c.end..], b"</a>");
+        assert_eq!(get("nam"), None);
+        let s = b"<path>./a <game>";
+        let c = child(s, 0, s.len(), "path").unwrap();
+        assert!(!c.closed && c.end == 10);
+        // nor is this one's the closing tag of the next
+        let s = b"<players>1-2 <path>b</path><players>3</players>";
+        let c = child(s, 0, s.len(), "players").unwrap();
+        assert!(!c.closed && c.end == 13);
+        assert!(child(b"<desc>I <3 <b>it</b></desc>", 0, 27, "desc").unwrap().closed);
+        // damaged opening tags
+        assert_eq!(child(b"<path <name>x</name>", 0, 20, "path"), None);
+        assert_eq!(child(b"<path", 0, 5, "path"), None);
+    }
+
+    #[test]
+    fn comments() {
+        let s = b"a<!-- <game> -->b<![CDATA[<!-- ]]>c<!-- open";
+        let (t, end) = blank_comments(s);
+        assert_eq!(&t[..end], b"a               b<![CDATA[<!-- ]]>c");
+        assert_eq!(t.len(), s.len());
+        assert_eq!(blank_comments(b"a<![CDATA[ open <b> <!-- c -->").1, 1);
+    }
+
+    #[test]
+    fn attributes() {
+        let get = |s: &str, n: &str| {
+            attr(s.as_bytes(), 0, s.len() - 1, n).map(|(a, b)| s[a..b].to_string())
+        };
+        let s = "<game id=\"12\" source = 'ScreenScraper.fr' flag bare=x7 last=\"\">";
+        assert_eq!(get(s, "id").unwrap(), "12");
+        assert_eq!(get(s, "source").unwrap(), "ScreenScraper.fr");
+        assert_eq!(get(s, "bare").unwrap(), "x7");
+        assert_eq!(get(s, "last").unwrap(), "");
+        assert_eq!(get(s, "flag"), None);
+        assert_eq!(get(s, "d"), None);
+        assert_eq!(get("<game id='a id=\"no\"' x=1/>", "id").unwrap(), "a id=\"no\"");
+        for s in ["<game>", "<game/>", "<game id>", "<game id=>", "<game =>", "<game id= >", "<game id=\"1>"] {
+            let _ = get(s, "x");
+        }
     }
 }

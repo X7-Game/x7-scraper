@@ -308,13 +308,7 @@ impl Iso {
         let file = match ext(path).as_str() {
             "cue" => cue_track(path)?,
             "m3u" => {
-                let text = std::fs::read_to_string(path).ok()?;
-                let dir = path.parent()?;
-                let first = text
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty() && !l.starts_with('#'))?;
-                let p = dir.join(first.replace('\\', "/"));
+                let p = crate::hash::m3u_first(path)?;
                 if ext(&p) == "cue" {
                     cue_track(&p)?
                 } else {

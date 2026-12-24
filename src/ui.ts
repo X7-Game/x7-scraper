@@ -25,19 +25,24 @@ export function text(x: number, y: number, size: Size, colour: Colour, s: string
   return `<div class="t s${size} ${COLOURS[colour]}" style="left:${x}px;top:${y}px" ${extra}>${esc(s)}</div>`;
 }
 
+/** the tooltip of a text that does not fit into maxw: all of it */
+export function tip(size: Size, maxw: number, s: string): string {
+  return textWidth(size, s) > maxw ? `title="${esc(s)}"` : "";
+}
+
 /** gfx_text_fit + gfx_text: cut with an ellipsis at maxw */
 export function textFit(x: number, y: number, size: Size, colour: Colour, maxw: number, s: string, extra = ""): string {
-  return `<div class="t fit s${size} ${COLOURS[colour]}" style="left:${x}px;top:${y}px;max-width:${maxw}px" ${extra}>${esc(s)}</div>`;
+  return `<div class="t fit s${size} ${COLOURS[colour]}" style="left:${x}px;top:${y}px;max-width:${maxw}px" ${extra || tip(size, maxw, s)}>${esc(s)}</div>`;
 }
 
 /** gfx_text_center */
 export function textCenter(cx: number, y: number, size: Size, colour: Colour, s: string, maxw = 600): string {
-  return `<div class="t c fit s${size} ${COLOURS[colour]}" style="left:${cx}px;top:${y}px;max-width:${maxw}px">${esc(s)}</div>`;
+  return `<div class="t c fit s${size} ${COLOURS[colour]}" style="left:${cx}px;top:${y}px;max-width:${maxw}px" ${tip(size, maxw, s)}>${esc(s)}</div>`;
 }
 
 /** gfx_text_right */
 export function textRight(rx: number, y: number, size: Size, colour: Colour, s: string, maxw = 600): string {
-  return `<div class="t fit s${size} ${COLOURS[colour]}" style="right:${640 - rx}px;top:${y}px;max-width:${maxw}px;text-align:right">${esc(s)}</div>`;
+  return `<div class="t fit s${size} ${COLOURS[colour]}" style="right:${640 - rx}px;top:${y}px;max-width:${maxw}px;text-align:right" ${tip(size, maxw, s)}>${esc(s)}</div>`;
 }
 
 /** gfx_round_rect */
@@ -58,6 +63,11 @@ export function circle(cx: number, cy: number, r: number, colour: string, extra 
 /** gfx_ring */
 export function ring(cx: number, cy: number, r: number, w: number, colour: string): string {
   return `<div class="rr" style="left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px;border-radius:${r}px;border:${w}px solid ${colour}"></div>`;
+}
+
+/** a picture (url), w x h large */
+export function picture(x: number, y: number, w: number, h: number, url: string, extra = ""): string {
+  return `<div class="pic" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;background-image:url(${url})" ${extra}></div>`;
 }
 
 /** draw_panel_chrome */
@@ -95,9 +105,13 @@ export const KEY_OF: Record<string, string> = {
   R: "E",
 };
 
+/** hints.h: the hints' text and the count at the left, so that the capitals sit in the middle of the buttons at 450..470 */
+export const HINT_TEXT = 15;
+export const HINT_TOP = 451;
+
 function hintW(btn: string, label: string): [number, number] {
-  const bw = btn.length > 1 ? textWidth(12, btn) + 16 : 20;
-  return [bw, bw + 5 + textWidth(12, label)];
+  const bw = btn.length > 1 ? textWidth(HINT_TEXT, btn) + 16 : 20;
+  return [bw, bw + 5 + textWidth(HINT_TEXT, label)];
 }
 
 /** the width the hints take, from their left end to x=630 */
@@ -110,8 +124,9 @@ export function hintsWidth(list: [string, string][]): number {
  * a one-letter button in a 20 px circle, a word (START, SELECT) in a pill.
  * On the desktop each group is a button (taller than it looks, for the
  * mouse).
+ * keys: the keyboard is in use, and START is no key of it: its pill says SPACE.
  */
-export function hints(list: [string, string][]): string {
+export function hints(list: [string, string][], keys = false): string {
   let cursor = 630;
   let out = "";
   for (let i = list.length - 1; i >= 0; i--) {
@@ -121,8 +136,9 @@ export function hints(list: [string, string][]): string {
     const title = `title="${esc(KEY_OF[btn] ?? btn)}"`;
     out += `<div class="hint" data-act="btn:${btn}" ${title} style="left:${gx - 4}px;top:444px;width:${gw + 8}px;height:32px">`;
     out += `<div class="bub" style="left:4px;top:6px;width:${bw}px"></div>`;
-    out += `<div class="t c s12" style="left:${4 + bw / 2}px;top:${btn.length > 1 ? 9 : 8}px">${esc(btn)}</div>`;
-    out += `<div class="t s12 lab" style="left:${4 + bw + 5}px;top:9px">${esc(label)}</div>`;
+    const t = `top:${HINT_TOP - 444}px`;
+    out += `<div class="t c s${HINT_TEXT}" style="left:${4 + bw / 2}px;${t}">${esc(keys && btn === "START" ? "SPACE" : btn)}</div>`;
+    out += `<div class="t s${HINT_TEXT} lab" style="left:${4 + bw + 5}px;${t}">${esc(label)}</div>`;
     out += `</div>`;
     cursor = gx - 10;
   }
@@ -136,6 +152,26 @@ export function arrow(cx: number, cy: number, dir: -1 | 1, act: string): string 
     `<div class="arrow" data-act="${act}" title="${dir < 0 ? "Previous" : "Next"}" style="left:${cx - 18}px;top:${cy - 18}px">` +
     `<svg width="36" height="36" viewBox="0 0 24 24"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`
   );
+}
+
+/**
+ * One of the browser's own text fields: the cursor, marking, pasting and the
+ * input methods come with it. The box around it is drawn (App.field).
+ */
+export function textField(type: "text" | "password", act: string): HTMLInputElement {
+  const f = document.createElement("input");
+  f.type = type;
+  f.className = "field";
+  f.dataset.act = act;
+  f.hidden = true;
+  f.autocomplete = "off";
+  f.autocapitalize = "off";
+  f.spellcheck = false;
+  // its menu (cut, paste) comes up, the only one there is (main.ts)
+  f.addEventListener("contextmenu", (e) => e.stopPropagation());
+  // marked text dragged about would look like a picture for a cartridge
+  f.addEventListener("dragstart", (e) => e.preventDefault());
+  return f;
 }
 
 /**
@@ -153,9 +189,15 @@ export class Layers<Name extends string> {
     for (const n of names) {
       const el = document.createElement("div");
       el.className = looks.includes(n) ? "layer look" : "layer";
+      el.dataset.layer = n;
       root.append(el);
       this.els.set(n, el);
     }
+  }
+
+  /** elements that are never written again, on top of a piece */
+  over(name: Name, els: HTMLElement[]) {
+    this.els.get(name)!.after(...els);
   }
 
   set(name: Name, html: string) {
@@ -179,4 +221,10 @@ export function wrap(size: Size, maxw: number, s: string): string[] {
   }
   if (line) out.push(line);
   return out;
+}
+
+/** wrap(), but n lines at most: the last one has the rest, for textFit() to cut */
+export function wrapTo(n: number, size: Size, maxw: number, s: string): string[] {
+  const l = wrap(size, maxw, s);
+  return l.length > n ? [...l.slice(0, n - 1), l.slice(n - 1).join(" ")] : l;
 }

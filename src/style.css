@@ -13,6 +13,9 @@
   --lgrey: #9c9a9c; /* C_LGREY */
   --mgrey: #737173; /* C_MGREY, the secondary text grey */
   color-scheme: light;
+  /* Windows' contrast themes would paint every background alike: no row
+     would look selected, and the text fields would be gone */
+  forced-color-adjust: none;
 }
 
 * {
@@ -40,19 +43,17 @@ body {
   width: 640px;
   height: 480px;
   transform-origin: 0 0;
-  overflow: hidden;
 }
 
 /* the 3D view: the console's 320x240 at half the stage's resolution,
-   widened to the whole window around the stage (placed by fitStage()) */
+   widened to the whole window around the stage (placed by fitStage()). Its
+   canvas is enlarged already (r3d.ts resize()) */
 #lo {
   position: absolute;
   left: 0;
   top: 0;
   width: 640px;
   height: 480px;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
 }
 
 #ui {
@@ -78,6 +79,14 @@ body {
 /* text is never the target of the pointer unless it is a button itself:
    a click or hover on a row's words reaches the row (or hint) under it */
 .t:not([data-act]) {
+  pointer-events: none;
+}
+/* but a cut-off one, which says all of itself (App.buttonAt sees to the
+   buttons), unless it comes and goes over the page */
+.t[title] {
+  pointer-events: auto;
+}
+.look:not([data-layer="text"]) .t {
   pointer-events: none;
 }
 .t.c {
@@ -110,12 +119,13 @@ body {
   position: absolute;
 }
 
-/* a panel: a round rect in C_TRIG with a 2 px white border */
+/* a panel, as the console draws its dialogs (dialog.c): a white card with a
+   soft shadow, on the page dimmed by 31 % (.backdrop) */
 .panel {
   position: absolute;
   background: var(--white);
-  border: 2px solid var(--trig);
-  border-radius: 10px;
+  border-radius: 16px;
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.32);
 }
 
 .hit {
@@ -134,8 +144,49 @@ body {
 .t[data-act]:hover {
   color: var(--accent);
 }
-.rr[data-act]:hover {
+.rr[data-act]:hover,
+.pic[data-act]:hover {
   filter: brightness(0.93);
+}
+
+/* the text in a drawn box: the browser's own field (ui.ts textField) */
+.field {
+  position: absolute;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: none;
+  color: var(--black);
+  font-family: inherit;
+  outline: none;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  caret-color: var(--accent);
+}
+.field[hidden] {
+  display: none;
+}
+.field::placeholder {
+  color: var(--mgrey);
+  opacity: 1;
+}
+.field::selection {
+  background: var(--trig);
+}
+/* a row is selected, not the text */
+.field.off {
+  caret-color: transparent;
+}
+.field.off::selection {
+  background: var(--grey);
+}
+/* Edge's own button in a password: it would lie under the page's words */
+.field::-ms-reveal {
+  display: none;
+}
+.rr[data-act^="field:"]:hover {
+  filter: none;
 }
 
 .hint {
@@ -178,11 +229,23 @@ body {
   color: var(--white);
 }
 
-/* a panel's surroundings: a click there closes it */
+/* a panel's surroundings, the whole window: a click there closes it */
 .backdrop {
   position: absolute;
-  inset: 0;
   cursor: default;
+  /* the page is dimmed, all of the window: the outline is what lies beside the
+     stage, and 2 px of it (or there would be a line between the two) */
+  background: var(--black);
+  outline: 5000px solid var(--black);
+  outline-offset: -2px;
+  opacity: 0.31;
+}
+
+/* a sticker as it is: some are white to the edge, as the panel is */
+.pic {
+  position: absolute;
+  background-size: 100% 100%;
+  box-shadow: 0 0 0 1px var(--grey);
 }
 
 .bar {

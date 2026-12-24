@@ -20,9 +20,9 @@
 //!   to see is kept, which is nearly always the one with the title.
 //!
 //! A picture close to the area's shape is squeezed into it whole
-//! ([SQUEEZE]); only what is over that is cut off. The part cut off is the
-//! sticker's `loss`: the scrape goes on to the next picture when it is too
-//! much ([SUITS]).
+//! ([SQUEEZE], for a label [LABEL_SQUEEZE]); only what is over that is cut
+//! off. The part cut off is the sticker's `loss`: the scrape goes on to the
+//! next picture when it is too much ([SUITS]).
 
 use image::{imageops, Rgb, RgbImage, RgbaImage};
 
@@ -50,6 +50,16 @@ pub const SUITS: f64 = 0.35;
 /// less of it has to be cut off: on a sticker 128 px across nobody sees it.
 const SQUEEZE: f64 = 1.12;
 
+/// The same for a label, which is shown whole up to this: the start of the
+/// title, the maker's name or the system's logo is at its edges, and a cut
+/// through that is seen sooner than a narrower picture. (A WonderSwan Color
+/// label is up to 1.36 times as wide as its model's area.)
+const LABEL_SQUEEZE: f64 = 1.36;
+
+/// How much the middle of the user's own picture may leave out and still be
+/// the sticker as it is: one that near the area's shape was cut for it.
+const MIDDLE: f64 = 0.12;
+
 /// A sticker made from a picture.
 pub struct Sticker {
     /// the .x7l file
@@ -72,27 +82,60 @@ pub fn sticker(bytes: &[u8], sys: &System, shows: Shows) -> Result<Sticker, Stri
         let (w, h, px) = label::convert(bytes, aspect, label::Fit::Screen)?;
         return Ok(Sticker { data: label::encode(w, h, &px), loss: 0.0 });
     }
-    let (img, loss) = area(bytes, sys.folder, aspect, shows)?;
+    let (img, loss) = area(&label::read(bytes)?, sys.folder, aspect, shows)?;
     let (w, h, px) = label::pack(&img, aspect);
     Ok(Sticker { data: label::encode(w, h, &px), loss })
 }
 
+/// The user's own picture as the sticker of a game of `sys`: the label file's
+/// bytes. Nobody says what it shows. Of one that is near the area's shape it
+/// is the middle; else its label, if it looks like a photo of the cartridge,
+/// or the part with the title, as on a box front. Any picture will do. Err: it
+/// can't be read.
+pub fn own_sticker(bytes: &[u8], sys: &System) -> Result<Vec<u8>, String> {
+    let aspect = sys.aspect();
+    let img = label::read(bytes)?;
+    let (w, h) = img.dimensions();
+    // there is nothing to find on a thin strip or a few points
+    let plain = w.min(h) < 16 || w.max(h) / w.min(h) >= 8;
+    let part = if sys.screen() || plain || label::crop_loss(w, h, aspect) <= MIDDLE {
+        None
+    } else {
+        let label = is_photo(&img, sys.folder).then(|| area(&img, sys.folder, aspect, Shows::Media).ok()).flatten();
+        label.or_else(|| area(&img, sys.folder, aspect, Shows::Box).ok())
+    };
+    let (w, h, px) = match part {
+        Some((part, _)) => label::pack(&part, aspect),
+        None => label::shape(&img, aspect, if sys.screen() { label::Fit::Screen } else { label::Fit::Crop }),
+    };
+    Ok(label::encode(w, h, &px))
+}
+
 /// The part of the picture that goes on the picture area, in its shape, and
 /// how much was cut off.
-fn area(bytes: &[u8], folder: &str, aspect: f64, shows: Shows) -> Result<(RgbImage, f64), String> {
-    let img = label::read(bytes)?;
+fn area(img: &RgbaImage, folder: &str, aspect: f64, shows: Shows) -> Result<(RgbImage, f64), String> {
     if shows == Shows::Box {
-        return Ok(crop(&label::on_white(&img), aspect, true));
+        // a title screen is cut like this too, and has its title at the top:
+        // only the box, which is higher than wide, is moved out from below
+        // the cassette's window
+        let over = (cassette(folder) && img.height() > img.width()).then_some(REELS);
+        return Ok(crop(&label::on_white(img), aspect, true, over));
     }
-    let img = if shows == Shows::Media { cut_label(&img, folder)? } else { img };
-    let img = square_off(&img, hole(folder));
+    let img = if shows == Shows::Media { square_off(&cut_label(img, folder)?, hole(folder)) } else { square_off(img, hole(folder)) };
     if spread(&img) < BARE {
         return Err("the label is blank".into());
     }
     if let Some(s) = strip(&img, folder, aspect) {
         return Ok((s, 0.0));
     }
-    Ok(crop(&own_parts(img, folder, aspect), aspect, false))
+    let img = own_parts(img, folder, aspect);
+    let off = img.width() as f64 / img.height() as f64 / aspect;
+    // a 5.25" disk's label may be a strip or a part of one: that is left as
+    // it is, with black above and below it
+    if !jacket(folder) && (1.0 / LABEL_SQUEEZE..=LABEL_SQUEEZE).contains(&off) {
+        return Ok((img, 0.0));
+    }
+    Ok(crop(&img, aspect, false, None))
 }
 
 // ---- photos of the cartridge -------------------------------------------------------------
@@ -120,6 +163,12 @@ const fn disk(from: f64, to: f64, label: [f64; 4], turned: [f64; 4]) -> Shell {
     Shell { outline: (from, to), label, bare: None, turned: Some(turned) }
 }
 
+/// The label's box on a Game Boy cartridge with a notch for the first Game
+/// Boy's switch at its top right corner, and on a clear one, which is for
+/// the Color only and has none.
+const NOTCHED: [f64; 4] = [0.125, 0.303, 0.868, 0.863];
+const CLEAR: [f64; 4] = [0.128, 0.335, 0.868, 0.905];
+
 /// The makes of a system's cartridges, measured on LaunchBox's photos
 /// (about 700 of them: the label is where the photos of one make differ).
 fn shells(folder: &str) -> &'static [Shell] {
@@ -138,13 +187,17 @@ fn shells(folder: &str) -> &'static [Shell] {
                 shell(1.42, 1.48, [0.084, 0.052, 0.920, 0.477]),
             ]
         },
-        "gb" => const { &[shell(0.85, 0.935, [0.122, 0.306, 0.863, 0.900])] },
-        "gbc" => const { &[shell(0.85, 0.935, [0.125, 0.295, 0.870, 0.900])] },
+        // a folder has both kinds: `cut_label` tells them apart
+        "gb" => const { &[shell(0.85, 0.935, NOTCHED)] },
+        "gbc" => const { &[shell(0.85, 0.935, CLEAR)] },
         "gba" => const { &[shell(1.65, 1.77, [0.135, 0.226, 0.878, 0.888])] },
         "pokemini" => const { &[shell(1.03, 1.07, [0.080, 0.358, 0.920, 0.800])] },
         "virtualboy" => const { &[shell(1.0, 1.05, [0.152, 0.092, 0.852, 0.672])] },
-        // the strip along the top edge
-        "mastersystem" => const { &[shell(1.53, 1.59, [0.020, 0.010, 0.980, 0.232])] },
+        // the strip along the top edge; a Sega Card, whose title is on a
+        // plain ground at its top
+        "mastersystem" => const {
+            &[shell(1.53, 1.59, [0.020, 0.010, 0.980, 0.232]), shell(0.60, 0.65, [0.055, 0.045, 0.945, 0.235])]
+        },
         // USA and Europe (without the title along the top edge, seen at a
         // slant), Japan, Electronic Arts' own
         "megadrive" => const {
@@ -155,7 +208,10 @@ fn shells(folder: &str) -> &'static [Shell] {
             ]
         },
         "gamegear" => const { &[shell(0.955, 0.995, [0.090, 0.190, 0.908, 0.782])] },
-        "sg1000" => const { &[shell(0.74, 0.80, [0.090, 0.0, 0.933, 0.598])] },
+        // a cartridge, a My Card
+        "sg1000" => const {
+            &[shell(0.74, 0.80, [0.090, 0.0, 0.933, 0.598]), shell(0.60, 0.65, [0.055, 0.035, 0.945, 0.615])]
+        },
         "sega32x" => const { &[shell(1.52, 1.58, [0.170, 0.109, 0.830, 0.721])] },
         "pico" => const {
             &[shell(0.785, 0.828, [0.035, 0.030, 0.925, 0.700]), shell(0.829, 0.86, [0.005, 0.105, 0.975, 0.895])]
@@ -168,13 +224,33 @@ fn shells(folder: &str) -> &'static [Shell] {
         "ngpc" => const { &[shell(1.16, 1.20, [0.085, 0.201, 0.920, 0.728])] },
         "wswan" => const { &[shell(1.55, 1.64, [0.032, 0.148, 0.962, 0.710])] },
         "wswanc" => const { &[shell(1.57, 1.63, [0.040, 0.152, 0.955, 0.704])] },
-        // the label alone on the front; with the end label below it
+        // the label alone on the front; Parker Brothers', wider at the top;
+        // a fan's, a bit wide; with the end label below it
         "atari2600" => const {
-            &[shell(0.785, 0.85, [0.065, 0.050, 0.940, 0.955]), shell(0.655, 0.69, [0.061, 0.049, 0.943, 0.785])]
+            &[
+                shell(0.785, 0.875, [0.065, 0.050, 0.940, 0.955]),
+                shell(0.880, 0.905, [0.165, 0.115, 0.825, 0.880]),
+                shell(0.940, 0.965, [0.065, 0.050, 0.940, 0.955]),
+                shell(0.655, 0.69, [0.061, 0.049, 0.943, 0.785]),
+            ]
         },
-        "atari5200" => const { &[shell(1.06, 1.11, [0.120, 0.088, 0.892, 0.770])] },
+        // Parker Brothers', with plastic above the label; Atari's own
+        "atari5200" => const {
+            &[
+                Shell {
+                    outline: (1.06, 1.11),
+                    label: [0.130, 0.245, 0.865, 0.900],
+                    bare: Some([0.15, 0.09, 0.85, 0.23]),
+                    turned: None,
+                },
+                shell(1.06, 1.11, [0.120, 0.088, 0.892, 0.770]),
+            ]
+        },
         "atari7800" => const { &[shell(0.805, 0.835, [0.057, 0.057, 0.943, 0.940])] },
-        "lynx" => const { &[shell(0.945, 1.0, [0.024, 0.240, 0.980, 0.868])] },
+        // the flat card, the one with a ridge along its top
+        "lynx" => const {
+            &[shell(0.945, 0.976, [0.015, 0.212, 0.985, 0.850]), shell(0.976, 1.0, [0.030, 0.240, 0.968, 0.846])]
+        },
         "colecovision" => const { &[shell(0.815, 0.855, [0.100, 0.027, 0.910, 0.775])] },
         // the end label: Mattel's cartridges, the others'
         "intellivision" => const {
@@ -196,12 +272,11 @@ fn shells(folder: &str) -> &'static [Shell] {
                 shell(1.53, 1.61, [0.143, 0.0, 0.955, 0.897]),
             ]
         },
-        "zxspectrum" | "amstradcpc" => const { &[shell(1.56, 1.65, [0.040, 0.040, 0.960, 0.720])] },
-        // the same cassette, on photos that are cut less evenly
-        "zx81" | "chip8" => const { &[shell(1.50, 1.70, [0.040, 0.040, 0.960, 0.720])] },
+        // a cassette (1.6): many a photo is cut or scaled a bit unevenly
+        "zxspectrum" | "amstradcpc" | "zx81" | "chip8" => const { &[shell(1.42, 1.85, [0.040, 0.040, 0.960, 0.720])] },
         // the black label of a Videocart
-        "channelf" => const { &[shell(0.70, 0.75, [0.083, 0.105, 0.917, 0.810])] },
-        "supervision" => const { &[shell(0.945, 1.01, [0.070, 0.240, 0.930, 0.800])] },
+        "channelf" => const { &[shell(0.70, 0.75, [0.098, 0.105, 0.905, 0.800])] },
+        "supervision" => const { &[shell(0.945, 1.03, [0.070, 0.240, 0.930, 0.800])] },
         // Commodore's own and those like them: the label is nearly all of
         // the front. The wider ones of other makers, each with its label at
         // another place: with the plastic around it, as it looks
@@ -216,14 +291,14 @@ fn shells(folder: &str) -> &'static [Shell] {
         // a 3.5" disk: the label, 70 x 54 mm at the end away from the
         // shutter, up to the disk's edge, where many a title starts. A disk
         // without one is printed there
-        "amiga600" | "atarist" => const { &[disk(0.93, 1.0, [0.115, 0.010, 0.885, 0.575], [0.115, 0.425, 0.885, 0.990])] },
-        // a 5.25" disk: the strip along its top edge, where the label is all
-        // across or on the left part, with some of the jacket below it. A
-        // 3.5" disk: the upper part of its label
+        "amiga600" | "atarist" => const { &[disk(0.915, 1.0, [0.115, 0.010, 0.885, 0.575], [0.115, 0.425, 0.885, 0.990])] },
+        // a 5.25" disk, wider when it is half in its sleeve: `jacket_label`
+        // finds the label, somewhere in this strip along its top edge. A 3.5"
+        // disk: the upper part of its label
         "dos" | "pc88" | "x1" => const {
             &[
-                shell(0.985, 1.04, [0.030, 0.020, 0.970, 0.340]),
-                disk(0.93, 0.985, [0.115, 0.010, 0.885, 0.500], [0.115, 0.425, 0.885, 0.890]),
+                shell(0.985, 1.135, [0.030, 0.010, 0.970, 0.350]),
+                disk(0.915, 0.985, [0.115, 0.010, 0.885, 0.500], [0.115, 0.425, 0.885, 0.890]),
             ]
         },
         "neogeo" => const {
@@ -234,16 +309,50 @@ fn shells(folder: &str) -> &'static [Shell] {
     }
 }
 
-/// The label cut out of a photo of the cartridge.
-fn cut_label(photo: &RgbaImage, folder: &str) -> Result<RgbaImage, String> {
+/// Whether a sticker can be made from photos of the system's media at all.
+pub fn uses_photos(folder: &str) -> bool {
+    !shells(folder).is_empty()
+}
+
+/// A system whose model is a 5.25" disk, black, with the label on it.
+fn jacket(folder: &str) -> bool {
+    matches!(folder, "dos" | "pc88" | "x1")
+}
+
+/// A system whose model is a cassette.
+fn cassette(folder: &str) -> bool {
+    matches!(folder, "zxspectrum" | "amstradcpc" | "zx81" | "chip8")
+}
+
+/// The part of the cassette's label, from top to bottom, that the 3D model
+/// has its window and reels over, for most of its width.
+const REELS: (f64, f64) = (0.431, 0.813);
+
+/// The cartridge in a photo: the photo cut to it, its make, and what the
+/// photo has around it.
+fn cartridge_in(photo: &RgbaImage, folder: &str) -> Option<(RgbaImage, &'static Shell, Ground)> {
     let around = Ground::of(photo);
     let cut = outline(photo, around);
-    let (img, s, around) = make(&cut, folder)
-        .map(|s| (&cut, s, around))
-        // the "background" may be the cartridge's own plastic, in a photo
-        // that is cut to it already
-        .or_else(|| plastic_corners(photo).then(|| make(photo, folder)).flatten().map(|s| (photo, s, Ground::Unknown)))
-        .ok_or("not this system's cartridge")?;
+    // the plain black at the corners may be the disk's own
+    let disk = jacket(folder) && matches!(around, Ground::Plain(_)) && plastic_corners(photo) && !disc_edge(&cut, around);
+    if let Some(mut s) = make(&cut, folder).filter(|_| !disk) {
+        // a 3.5" disk on a photo that is a bit wide has a shutter all the same
+        // (the PC-88 and X1 ones are 5.25" disks)
+        if folder == "dos" && s.turned.is_none() && label_up(&cut, around) == Some(true) {
+            s = shells(folder).iter().find(|s| s.turned.is_some()).unwrap_or(s);
+        }
+        return Some((cut, s, around));
+    }
+    // the "background" may be the cartridge's own plastic, in a photo that is
+    // cut to it already
+    let s = plastic_corners(photo).then(|| make(photo, folder)).flatten()?;
+    Some((photo.clone(), s, Ground::Unknown))
+}
+
+/// The label cut out of a photo of the cartridge.
+fn cut_label(photo: &RgbaImage, folder: &str) -> Result<RgbaImage, String> {
+    let (img, s, around) = cartridge_in(photo, folder).ok_or("not this system's cartridge")?;
+    let img = &img;
     // an MSX game came on a cassette too, of the same outline: the model is
     // the cartridge. So did a VIC-20 one, on a photo that is a bit wide
     let reels = match folder {
@@ -262,6 +371,11 @@ fn cut_label(photo: &RgbaImage, folder: &str) -> Result<RgbaImage, String> {
         _ => {}
     }
     let at = match s.turned {
+        // where the corners can't be seen the folder says which it is
+        None if matches!(folder, "gb" | "gbc") && around != Ground::Unknown => {
+            let [tl, tr, ..] = corners(img, around, 0.045);
+            if tr >= tl + 0.35 { NOTCHED } else { CLEAR }
+        }
         None => s.label,
         Some(turned) => match label_up(img, around) {
             Some(true) => s.label,
@@ -269,10 +383,99 @@ fn cut_label(photo: &RgbaImage, folder: &str) -> Result<RgbaImage, String> {
             None => return Err("the disk may be either way up".into()),
         },
     };
-    let label = part(img, at).ok_or("the picture is too small")?;
+    let label = if jacket(folder) && s.turned.is_none() { jacket_label(img) } else { part(img, at) };
+    let label = label.ok_or("the picture is too small")?;
     // the label of a HuCard starts a bit higher or lower: below the white
     // edge that parts it from the black end with the contacts
     Ok(if folder == "pcengine" { below_white(label) } else { label })
+}
+
+/// Does a picture nobody has named show the cartridge? Many another one has
+/// the shape of its outline: a Super Nintendo box, a screenshot, a drawing.
+fn is_photo(img: &RgbaImage, folder: &str) -> bool {
+    let Some((cut, s, around)) = cartridge_in(img, folder) else {
+        return false;
+    };
+    if cassette(folder) {
+        return mirrored(&cut) > 0.7; // its reels
+    }
+    // nothing is cut out of a disc or a bare label, and of a 3.5" disk
+    // `label_up` tells
+    s.label == [0.0, 0.0, 1.0, 1.0]
+        || s.turned.is_some()
+        || shaped(&cut, around)
+        || plastic_around(&cut, around, s.label)
+        || contacts(&cut, folder)
+}
+
+/// Is the picture of a card's shape black at the end where a card has its
+/// contacts? What is printed there is too lively for `plastic_around`, and
+/// much of a Sega Card's label is not in its box.
+fn contacts(img: &RgbaImage, folder: &str) -> bool {
+    let a = img.width() as f64 / img.height() as f64;
+    let at = match folder {
+        "pcengine" => [0.06, 0.09, 0.94, 0.28],
+        "mastersystem" | "sg1000" if a < 0.66 => [0.09, 0.69, 0.91, 0.83],
+        _ => return false,
+    };
+    let Some(end) = part(img, at) else { return false };
+    let s = imageops::thumbnail(&label::on_white(&end), 40, 10);
+    let dark = |p: &Rgb<u8>| luma(p) < 66.0 && p.0.iter().max().unwrap() - p.0.iter().min().unwrap() < 36;
+    s.pixels().filter(|p| dark(p)).count() >= 360
+}
+
+/// Is the thing in a cut-out photo no rectangle, as one with rounded corners
+/// or notches? Lettering leaves more of its box open.
+fn shaped(img: &RgbaImage, around: Ground) -> bool {
+    let open = img.pixels().filter(|p| around.has(p)).count() as f64 / (img.width() as f64 * img.height() as f64);
+    matches!(around, Ground::Clear) && (0.01..0.15).contains(&open)
+}
+
+/// Is there plastic around the label's box in a photo cut to the cartridge:
+/// each side of it mostly of one colour, and less to see on it than on the
+/// label?
+fn plastic_around(img: &RgbaImage, around: Ground, [l, t, r, b]: [f64; 4]) -> bool {
+    // the label may lie a bit beside its box
+    const BESIDE: f64 = 0.02;
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let k = 100.0 / w.min(h);
+    let s = imageops::thumbnail(img, (w * k).round() as u32, (h * k).round() as u32);
+    let mut sides: [Vec<[u8; 3]>; 4] = Default::default(); // above, below, left, right
+    let mut steps = [(0.0, 0.0); 2]; // on the label, on the plastic: their sum and how many
+    for y in 0..s.height() - 1 {
+        for x in 0..s.width() - 1 {
+            let (p, right, below) = (s.get_pixel(x, y), s.get_pixel(x + 1, y), s.get_pixel(x, y + 1));
+            if [p, right, below].iter().any(|p| p[3] < 250 || around.has(p)) {
+                continue;
+            }
+            let (u, v) = ((x as f64 + 0.5) / s.width() as f64, (y as f64 + 0.5) / s.height() as f64);
+            let side = [v < t - BESIDE, v > b + BESIDE, u < l - BESIDE, u > r + BESIDE].iter().position(|out| *out);
+            if let Some(side) = side {
+                sides[side].push([p[0], p[1], p[2]]);
+            }
+            let step: u32 = (0..3).map(|k| (p[k].abs_diff(right[k]) as u32) + p[k].abs_diff(below[k]) as u32).sum();
+            let on = &mut steps[side.is_some() as usize];
+            on.0 += step.min(255) as f64;
+            on.1 += 1.0;
+        }
+    }
+    let all: usize = sides.iter().map(Vec::len).sum();
+    if all < 60 {
+        return false;
+    }
+    let of_one_colour = |side: &Vec<[u8; 3]>| {
+        let middle = [0, 1, 2].map(|k| {
+            let mut v: Vec<u8> = side.iter().map(|p| p[k]).collect();
+            v.sort_unstable();
+            v.get(v.len() / 2).copied().unwrap_or(0)
+        });
+        side.iter().filter(|p| (0..3).all(|k| p[k].abs_diff(middle[k]) <= 60)).count()
+    };
+    let alike = sides.iter().map(of_one_colour).sum::<usize>() as f64 / all as f64;
+    let [on_label, on_plastic] = steps.map(|(sum, n)| sum / f64::max(n, 1.0));
+    // 91 of 100 photos are like that (with those `is_photo` knows without
+    // it), and 7 of 100 other pictures of an outline
+    on_plastic <= 0.8 * alike * alike * (on_label + 1.0)
 }
 
 /// The make of the cartridge in a photo cut to it.
@@ -305,9 +508,10 @@ fn part(img: &RgbaImage, [l, t, r, b]: [f64; 4]) -> Option<RgbaImage> {
 }
 
 /// Is that part of the photo plastic only? A moulded line or a rib may cross
-/// it (up to 10 on the photos; a cassette's lower half has 18 and more).
+/// it (up to 10 on the photos; a cassette's lower half has 18 and more, and
+/// so has the upper part of the labels on Atari's own 5200 cartridges).
 fn bare(img: &RgbaImage, at: [f64; 4]) -> bool {
-    part(img, at).is_some_and(|p| spread(&label::on_white(&p)) < 14.0)
+    part(img, at).is_some_and(|p| spread(&label::on_white(&p)) < 12.0)
 }
 
 /// The label without the bare rows at its top: black ones, if any, then
@@ -360,10 +564,11 @@ impl Ground {
         Ground::Unknown
     }
 
-    /// Is this pixel a part of it? A soft shadow on a see-through one is.
+    /// Is this pixel a part of it? On a see-through one the shadow the
+    /// cartridge throws is.
     fn has(self, p: &image::Rgba<u8>) -> bool {
         match self {
-            Ground::Clear => p[3] <= 40,
+            Ground::Clear => p[3] <= 200,
             Ground::Plain(bg) => {
                 let d = |k: usize| p[k].abs_diff(bg[k]) as u32;
                 (299 * d(0) + 587 * d(1) + 114 * d(2)) / 1000 <= 26
@@ -416,11 +621,18 @@ fn round(img: &RgbaImage, around: Ground) -> bool {
     corners(img, around, 0.10).iter().filter(|c| **c >= 0.8).count() >= 3
 }
 
+/// Is there something else than the ground all along the edge of a disc?
+fn disc_edge(img: &RgbaImage, around: Ground) -> bool {
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let at = |i: u32| (i as f64 * std::f64::consts::TAU / 72.0).sin_cos();
+    let on = |(sin, cos): (f64, f64)| !around.has(img.get_pixel(((0.5 + 0.46 * cos) * w) as u32, ((0.5 + 0.46 * sin) * h) as u32));
+    (0..72).filter(|i| on(at(*i))).count() > 42
+}
+
 /// Is the label end of a 3.5" disk up in a photo, or the end with the
 /// shutter? None: it can't be told. One corner of the shutter end is cut off
-/// (the bottom left one with the label end up). Failing that, the shutter is
-/// bare metal with a window in it, and a label is not (a black or a gold
-/// shutter and a grey label say nothing).
+/// (the bottom left one with the label end up). Failing that, the shutter
+/// has a window at one side.
 fn label_up(img: &RgbaImage, around: Ground) -> Option<bool> {
     let [tl, tr, bl, br] = corners(img, around, 0.045);
     if bl >= 0.2 && bl >= 2.0 * tl.max(tr).max(br) {
@@ -429,22 +641,76 @@ fn label_up(img: &RgbaImage, around: Ground) -> Option<bool> {
     if tr >= 0.2 && tr >= 2.0 * tl.max(bl).max(br) {
         return Some(false);
     }
-    let metal = |top: f64| {
-        let zone = part(img, [0.26, top, 0.74, top + 0.30])?;
-        let s = imageops::thumbnail(&label::on_white(&zone), 48, 30);
-        let n = (s.width() * s.height()) as f64;
-        let grey = |p: &&Rgb<u8>| {
-            let l = luma(p);
-            l >= 70.0 && l <= 215.0 && p.0.iter().max().unwrap() - p.0.iter().min().unwrap() < 28
-        };
-        let white = s.pixels().filter(|p| luma(p) > 215.0).count() as f64;
-        Some(s.pixels().filter(grey).count() as f64 >= 0.55 * n && white <= 0.05 * n)
+    let s = imageops::thumbnail(&label::on_white(img), 100, 100);
+    let (up, down) = (shutter(&s, false), shutter(&s, true));
+    // on the photos 3.0 and more at the shutter's end, 1.3 at most at the other
+    (up.max(down) >= 2.0 && up.max(down) >= 2.0 * up.min(down)).then_some(up > down)
+}
+
+/// How well a shutter is to be seen at the foot of a photo of a disk, or at
+/// its head and `turned` round, on a copy of 100 x 100 pixels: its window and
+/// the metal beside it are two flat patches, each of one colour, whatever
+/// the metal's is.
+fn shutter(s: &RgbImage, turned: bool) -> f64 {
+    // the middle colour of a patch, and how far off it its pixels are
+    let patch = |x0: u32, x1: u32| {
+        let (mut middle, mut off) = ([0.0; 3], 0.0);
+        for k in 0..3 {
+            let all = (72..94).flat_map(|y| (x0..x1).map(move |x| if turned { (99 - x, 99 - y) } else { (x, y) }));
+            let mut v: Vec<f64> = all.map(|(x, y)| s.get_pixel(x, y)[k] as f64).collect();
+            v.sort_by(f64::total_cmp);
+            middle[k] = v[v.len() / 2];
+            off += v.iter().map(|c| (c - middle[k]).abs()).sum::<f64>() / v.len() as f64 / 3.0;
+        }
+        (middle, off)
     };
-    match (metal(0.02)?, metal(0.68)?) {
-        (false, true) => Some(true),
-        (true, false) => Some(false),
-        _ => None,
+    let ((window, a), (metal, b)) = (patch(33, 42), patch(50, 70));
+    let apart = (0..3).map(|k| (window[k] - metal[k]) * (window[k] - metal[k])).sum::<f64>() / 3.0;
+    apart.sqrt() / (a + b + 4.0)
+}
+
+/// The label of a 5.25" disk, in a photo of the disk, alone or half in its
+/// sleeve. Each maker's has another shape and place, but it is on black
+/// plastic. Not found: the strip along the disk's top edge.
+fn jacket_label(img: &RgbaImage) -> Option<RgbaImage> {
+    let (w, h) = img.dimensions();
+    // in hundredths of the width
+    let s = imageops::thumbnail(&label::on_white(img), 100, (100 * h / w).max(60));
+    let dark = |x: u32, y: u32| {
+        let p = s.get_pixel(x, y);
+        luma(p) < 66.0 && p.0.iter().max().unwrap() - p.0.iter().min().unwrap() < 36
+    };
+    // the label ends above the hub. A sleeve may begin there too: then it is
+    // not black at both sides below that, and its edge is the straightest line
+    let mut foot = 35;
+    let sides = (36..41).flat_map(|y| (3..30).chain(72..97).map(move |x| (x, y)));
+    if sides.filter(|(x, y)| dark(*x, *y)).count() < 130 {
+        let step = |x: u32, y: u32| (0..3).map(|k| s.get_pixel(x, y - 1)[k].abs_diff(s.get_pixel(x, y + 1)[k]) as u32).sum::<u32>();
+        let line = |y: u32| (1..99).filter(|x| step(*x, y) > 60).count();
+        foot = (18..35).max_by_key(|y| line(*y)).filter(|y| line(*y) >= 45).map_or(foot, |y| y - 1);
     }
+    // the longest run of columns, then of rows, that are not the plastic's
+    let run = |n: u32, gap: u32, on: &dyn Fn(u32) -> bool| {
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for i in (0..n).filter(|i| on(*i)) {
+            match runs.last_mut() {
+                Some(r) if i - r.1 <= gap => r.1 = i + 1,
+                _ => runs.push((i, i + 1)),
+            }
+        }
+        runs.into_iter().max_by_key(|r| r.1 - r.0)
+    };
+    let column = |x: u32| (0..foot).filter(|y| !dark(x, *y)).count() as f64 >= 0.4 * foot as f64;
+    let [l, t, r, b] = run(100, 2, &column)
+        .filter(|(l, r)| r - l > 25)
+        .and_then(|(l, r)| {
+            let row = |y: u32| 2 * (l..r).filter(|x| !dark(*x, y)).count() as u32 >= r - l;
+            run(foot, 3, &row).filter(|(t, b)| b - t > 12).map(|(t, b)| [l, t, r, b])
+        })
+        .unwrap_or([3, 1, 97, foot]);
+    let at = |v: u32| v as f64 / 100.0;
+    let down = w as f64 / h as f64;
+    part(img, [at(l), at(t) * down, at(r), at(b) * down])
 }
 
 /// How alike the left and right half of the middle are, where a cassette
@@ -482,10 +748,7 @@ fn luma(p: &Rgb<u8>) -> f64 {
 /// What shows through a hole in the label: the tape window of a cassette,
 /// else the white of the paper.
 fn hole(folder: &str) -> [u8; 3] {
-    match folder {
-        "zxspectrum" | "amstradcpc" | "zx81" | "chip8" => [48, 48, 50],
-        _ => [255, 255, 255],
-    }
+    if cassette(folder) { [48, 48, 50] } else { [255, 255, 255] }
 }
 
 /// The label without its transparent parts: at the ends of a row (rounded
@@ -524,6 +787,9 @@ fn spread(img: &RgbImage) -> f64 {
     (v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / v.len() as f64).sqrt()
 }
 
+/// The black of a 5.25" disk's model.
+const JACKET: [u8; 3] = [49, 48, 49];
+
 /// The label without what the 3D cartridge has of its own.
 fn own_parts(img: RgbImage, folder: &str, aspect: f64) -> RgbImage {
     let (w, h) = img.dimensions();
@@ -547,14 +813,35 @@ fn own_parts(img: RgbImage, folder: &str, aspect: f64) -> RgbImage {
             Some(x) => imageops::crop_imm(&img, x, 0, w - x, h).to_image(),
             None => img,
         },
+        // a 5.25" disk's label that is wider than the model's: with the
+        // black of the disk above and below it, so that nothing is cut off
+        "dos" | "pc88" | "x1" if a > aspect * SQUEEZE => {
+            let mut out = RgbImage::from_pixel(w, (w as f64 / (aspect * SQUEEZE)).ceil() as u32, Rgb(JACKET));
+            let above = (out.height() - h) / 2;
+            imageops::replace(&mut out, &img, 0, above as i64);
+            out
+        }
         // the model's label is the lower half only: the picture, without
-        // the ATARI 7800 line above it and the small print below
-        "atari7800" if (0.74..0.92).contains(&a) => {
+        // the ATARI 7800 line above it and the small print below, as Atari's
+        // own labels have them
+        "atari7800" if (0.74..0.92).contains(&a) && seam(&img) => {
             let (y0, y1) = ((h as f64 * 0.163) as u32, (h as f64 * 0.803) as u32);
             imageops::crop_imm(&img, 0, y0, w, y1 - y0).to_image()
         }
         _ => img,
     }
+}
+
+/// Has an Atari 7800 label Atari's own layout: a plain row, right across,
+/// between the ATARI 7800 line and the picture? Another maker's may have its
+/// title there.
+fn seam(img: &RgbImage) -> bool {
+    let s = imageops::thumbnail(img, 100, 200);
+    (30..38).any(|y| {
+        let row: Vec<f64> = (10..90).map(|x| luma(s.get_pixel(x, y))).collect();
+        let mean = row.iter().sum::<f64>() / row.len() as f64;
+        (row.iter().map(|l| (l - mean) * (l - mean)).sum::<f64>() / row.len() as f64).sqrt() < 12.0
+    })
 }
 
 /// Where the black band at the foot of a Genesis / Mega Drive label starts:
@@ -790,26 +1077,27 @@ fn title(img: &RgbImage) -> Option<(u32, u32)> {
 
 /// The part of the picture to show, where there is the most to see, and how
 /// much was cut off.
-fn crop(img: &RgbImage, aspect: f64, on_box: bool) -> (RgbImage, f64) {
-    let (x, y, w, h) = place(img, aspect, on_box);
+fn crop(img: &RgbImage, aspect: f64, on_box: bool, over: Option<(f64, f64)>) -> (RgbImage, f64) {
+    let (x, y, w, h) = place(img, aspect, on_box, over);
     let kept = (w as f64 * h as f64) / (img.width() as f64 * img.height() as f64);
     (imageops::crop_imm(img, x, y, w, h).to_image(), 1.0 - kept)
 }
 
 /// Where that part is: x, y, width, height. Its shape is the area's, or as
-/// far from it as it may be squeezed.
-fn place(img: &RgbImage, aspect: f64, on_box: bool) -> (u32, u32, u32, u32) {
+/// far from it as it may be squeezed. `over`: see [best].
+fn place(img: &RgbImage, aspect: f64, on_box: bool, over: Option<(f64, f64)>) -> (u32, u32, u32, u32) {
     let (w, h) = img.dimensions();
     let r = |v: f64| (v + 0.5).floor().max(1.0) as u32;
     let nw = r(h as f64 * aspect * SQUEEZE);
     let nh = r(w as f64 / aspect * SQUEEZE);
     if nw < w {
         // the middle, unless there is clearly more at one side
-        let x = (w - nw) as f64 * best(&detail(img, false), nw as f64 / w as f64, 0.5);
+        let x = (w - nw) as f64 * best(&detail(img, false), nw as f64 / w as f64, 0.5, None);
         (x as u32, 0, nw, h)
     } else if nh < h {
         // the title is near the top more often than not
-        let y = (h - nh) as f64 * best(&detail(img, true), nh as f64 / h as f64, if on_box { 0.1 } else { 0.25 });
+        let toward = if on_box { 0.1 } else { 0.25 };
+        let y = (h - nh) as f64 * best(&detail(img, true), nh as f64 / h as f64, toward, over);
         (0, y as u32, w, nh)
     } else {
         (0, 0, w, h)
@@ -838,8 +1126,10 @@ fn detail(img: &RgbImage, rows: bool) -> Vec<f64> {
 
 /// Where to put a window of `part` of the length (0: at the start, 1: at the
 /// end): with the most detail in it, its edges not in the middle of
-/// something, and leaning a little to `toward`.
-fn best(detail: &[f64], part: f64, toward: f64) -> f64 {
+/// something, and leaning a little to `toward`. What the model has something
+/// `over` (from, to, as parts of the window) isn't seen: that detail doesn't
+/// count, and it begins with an edge like the window's own.
+fn best(detail: &[f64], part: f64, toward: f64, over: Option<(f64, f64)>) -> f64 {
     const EDGE: f64 = 0.05;
     const LEAN: f64 = 0.07;
     let n = detail.len();
@@ -852,8 +1142,11 @@ fn best(detail: &[f64], part: f64, toward: f64) -> f64 {
     // the detail at a cut between two rows, 0 at the picture's own edge
     let at = |i: usize| if i <= 1 || i + 1 >= n { 0.0 } else { ((detail[i - 1] + detail[i]) / 2.0 / mean).min(2.0) };
     let place = |s: usize| s as f64 / (n - win) as f64;
+    let over = over.map(|(from, to)| [from, to].map(|v| (win as f64 * v).round() as usize));
     let score = |s: usize| {
+        let hidden = over.map_or(0.0, |[from, to]| detail[s + from..s + to].iter().sum::<f64>() / total + EDGE * at(s + from));
         detail[s..s + win].iter().sum::<f64>() / total
+            - hidden
             - EDGE * (at(s) + at(s + win))
             - LEAN * (place(s) - toward).abs()
     };
@@ -961,10 +1254,90 @@ mod tests {
                     let a = (s.outline.0 + s.outline.1) / 2.0 * (r - l) / (b - t);
                     let off = (a / sys.aspect()).max(sys.aspect() / a);
                     let odd = ["mastersystem", "wswan", "atari7800", "intellivision", "megadrive", "dos", "pc88", "x1"];
-                    assert!(odd.contains(&sys.folder) || off < 1.45, "{} {a:.2} for {:.2}", sys.folder, sys.aspect());
+                    assert!(odd.contains(&sys.folder) || off < LABEL_SQUEEZE, "{} {a:.2} for {:.2}", sys.folder, sys.aspect());
                 }
             }
         }
+    }
+
+    /// Is it all of a label painted with [fields], and nothing else?
+    fn is_label(s: &Sticker) -> bool {
+        let there = |x: f64, y: f64| near(at(s, x, y), fields(x, y));
+        s.loss == 0.0 && [0.03, 0.97].iter().all(|x| there(*x, 0.04) && there(*x, 0.96))
+    }
+
+    #[test]
+    fn game_boy_cartridges() {
+        // the grey one with its notch at the top right corner, and the clear
+        // one: either can be in either folder
+        for (folder, outline) in [("gb", 0.885), ("gbc", 0.885), ("gb", 0.866), ("gbc", 0.93)] {
+            let sys = by_folder(folder).unwrap();
+            for (notch, b) in [(true, NOTCHED), (false, CLEAR)] {
+                let mut photo = rgba(&cartridge(outline, b, fields));
+                let (w, n) = (photo.width(), 24);
+                for (x, y) in (0..n).flat_map(|y| (0..n).map(move |x| (x, y))) {
+                    // round corners on the clear one, both alike
+                    if notch || x + y < n {
+                        photo.put_pixel(w - 1 - x, y, Rgba([0, 0, 0, 0]));
+                    }
+                    if !notch && x + y < n {
+                        photo.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                    }
+                }
+                assert!(is_label(&sticker(&png_a(&photo), sys, Shows::Media).unwrap()), "{folder} {outline} {notch}");
+            }
+        }
+        // cut to the cartridge, with nothing around it: the folder's kind
+        let photo = |b| png(&cartridge(0.885, b, |x, y| if y < 0.97 { fields(x, y) } else { art(x, y, 9.0) }));
+        assert!(near(at(&sticker(&photo(NOTCHED), by_folder("gb").unwrap(), Shows::Media).unwrap(), 0.5, 0.03), [200, 30, 30]));
+        assert!(near(at(&sticker(&photo(CLEAR), by_folder("gbc").unwrap(), Shows::Media).unwrap(), 0.5, 0.03), [200, 30, 30]));
+    }
+
+    #[test]
+    fn makes_of_one_system() {
+        // Monaco GP on a My Card; Frogger by Parker Brothers, Millipede on a
+        // photo a bit wide, a fan's Tom Boy; the flat Lynx card (Lexis) and
+        // the one with a ridge (Batman Returns); Super Kong
+        let boxes = |folder: &str| shells(folder).iter().map(|s| s.label).collect::<Vec<_>>();
+        let (atari, lynx) = (boxes("atari2600"), boxes("lynx"));
+        for (folder, outline, b) in [
+            ("sg1000", 0.624, boxes("sg1000")[1]),
+            ("atari2600", 0.890, atari[1]),
+            ("atari2600", 0.867, atari[0]),
+            ("atari2600", 0.950, atari[2]),
+            ("atari2600", 0.80, atari[0]),
+            ("lynx", 0.961, lynx[0]),
+            ("lynx", 0.985, lynx[1]),
+            ("supervision", 1.018, boxes("supervision")[0]),
+        ] {
+            let s = sticker(&png(&cartridge(outline, b, fields)), by_folder(folder).unwrap(), Shows::Media);
+            assert!(s.as_ref().is_ok_and(is_label), "{folder} {outline} {:?}", s.map(|s| s.loss));
+        }
+        // a Sega Card: its title is a Master System sticker's whole height
+        let card = |x: f64, y: f64| if y > 0.2 && y < 0.8 && x > 0.2 && x < 0.8 && (x * 60.0) as u32 % 3 != 0 { [30, 40, 90] } else { [240, 240, 236] };
+        let s = sticker(&png(&cartridge(0.638, boxes("mastersystem")[1], card)), by_folder("mastersystem").unwrap(), Shows::Media).unwrap();
+        assert!(s.loss == 0.0 && near(at(&s, 0.03, 0.5), [240, 240, 236]), "{}", s.loss);
+        // two 5200 cartridges of one outline: Q*bert by Parker Brothers, with
+        // plastic above its label, and Atari's own
+        for b in boxes("atari5200") {
+            let s = sticker(&png(&cartridge(1.087, b, |x, y| if y < 0.3 { art(x, y, 7.0) } else { fields(x, y) })), by_folder("atari5200").unwrap(), Shows::Media).unwrap();
+            assert!(s.loss == 0.0 && near(at(&s, 0.03, 0.96), [30, 200, 30]) && !near(at(&s, 0.5, 0.05), DARK), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn atari_7800_layouts() {
+        let atari7800 = by_folder("atari7800").unwrap();
+        // Atari's own: the ATARI 7800 line, the picture, small print
+        let own = paint(330, 400, |x, y| {
+            if (0.163..0.803).contains(&y) { fields(x, (y - 0.163) / 0.64) } else if y < 0.13 { art(x, y, 20.0) } else { [170, 170, 174] }
+        });
+        assert!(is_label(&sticker(&png(&own), atari7800, Shows::Label).unwrap()));
+        // Crazy Otto: the title is where the seam would be
+        let other = paint(330, 400, |x, y| if (0.08..0.24).contains(&y) && (0.1..0.9).contains(&x) { art(x, y, 14.0) } else { [170, 170, 174] });
+        let s = sticker(&png(&other), atari7800, Shows::Label).unwrap();
+        let title = (0..100).filter(|i| !near(at(&s, 0.5, *i as f64 / 100.0), [170, 170, 174])).count();
+        assert!(s.suits() && s.loss > 0.2 && title >= 18, "{} {title}", s.loss);
     }
 
     #[test]
@@ -1140,18 +1513,81 @@ mod tests {
     fn crops_where_the_title_is() {
         // a tall box with its title near the top and nothing much below
         let top = paint(300, 420, |x, y| if (0.05..0.25).contains(&y) { art(x, y, 20.0) } else { [40, 60, 120] });
-        let (x, y, w, h) = place(&top, 1.67, true);
+        let (x, y, w, h) = place(&top, 1.67, true, None);
         assert!(x == 0 && w == 300 && y as f64 <= 0.05 * 420.0 && (y + h) as f64 >= 0.25 * 420.0, "{y} {h}");
         // near the foot
         let foot = paint(300, 420, |x, y| if (0.70..0.92).contains(&y) { art(x, y, 20.0) } else { [40, 60, 120] });
-        let (_, y, _, h) = place(&foot, 1.67, true);
+        let (_, y, _, h) = place(&foot, 1.67, true, None);
         assert!(y as f64 <= 0.71 * 420.0 && (y + h) as f64 >= 0.91 * 420.0, "{y} {h}");
         // nothing to go by: a box near its top, a wide picture in the middle
         let plain = |w, h| paint(w, h, |_, _| [40, 60, 120]);
-        let (_, y, _, h) = place(&plain(300, 420), 1.0, true);
+        let (_, y, _, h) = place(&plain(300, 420), 1.0, true, None);
         assert!((y as f64 / (420 - h) as f64 - 0.1).abs() < 0.03);
-        let (x, _, w, _) = place(&plain(600, 200), 1.0, false);
+        let (x, _, w, _) = place(&plain(600, 200), 1.0, false, None);
         assert!((x as f64 / (600 - w) as f64 - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_title_above_the_reels() {
+        // an inlay, with the publisher's name along the top (as on Defender's
+        // and Asteroids' labels), the title, and a picture below
+        let inlay = paint(400, 625, |x, y| match y {
+            y if (0.05..0.09).contains(&y) && x < 0.5 => art(x, y, 30.0),
+            y if (0.20..0.30).contains(&y) => art(x, y, 16.0),
+            y if y > 0.45 && y < 0.9 && x > 0.2 && x < 0.7 => art(x, y, 5.0),
+            _ => [40, 60, 120],
+        });
+        let (from, to) = (0.20 * 625.0, 0.30 * 625.0);
+        for folder in ["zxspectrum", "amstradcpc", "zx81"] {
+            let aspect = by_folder(folder).unwrap().aspect();
+            let (_, y, _, h) = place(&inlay, aspect, true, cassette(folder).then_some(REELS));
+            assert!(y as f64 <= from && y as f64 + h as f64 * REELS.0 >= to, "{folder} {y} {h}");
+            // where nothing is over it, it may be anywhere on the label
+            let (_, y, _, h) = place(&inlay, aspect, true, None);
+            assert!(y as f64 <= from && (y + h) as f64 >= to && y as f64 + (h as f64) * REELS.0 < to, "{folder} {y} {h}");
+            // a front in the label's own shape is there as it is
+            let s = sticker(&png(&paint(640, 300, fields)), by_folder(folder).unwrap(), Shows::Box).unwrap();
+            assert!(s.loss == 0.0 && near(at(&s, 0.05, 0.05), fields(0.0, 0.0)));
+        }
+        assert!(!cassette("msx1") && !cassette("vic20"));
+        // a title screen (256 x 192) with the title at its top and a menu
+        // below, as on Chuckie Egg's: the title stays
+        let screen = paint(256, 192, |x, y| match y {
+            y if (0.05..0.15).contains(&y) && (0.2..0.8).contains(&x) => art(x, 0.0, 12.0),
+            y if (0.28..0.55).contains(&y) && (0.2..0.8).contains(&x) => art(x, y, 24.0),
+            _ => [0, 0, 0],
+        });
+        let sys = by_folder("zxspectrum").unwrap();
+        let (_, y, _, _) = place(&screen, sys.aspect(), true, Some(REELS));
+        assert!(y as f64 > 0.15 * 192.0, "{y}"); // cut like a box, it is lost
+        let s = sticker(&png(&screen), sys, Shows::Box).unwrap();
+        assert!(s.suits() && !near(at(&s, 0.5, 0.14), [0, 0, 0]), "{} {:?}", s.loss, at(&s, 0.5, 0.14));
+    }
+
+    #[test]
+    fn a_label_is_shown_whole() {
+        let (red, green, blue) = ([200, 30, 30], [30, 200, 30], [30, 30, 200]);
+        let whole = |s: &Sticker| {
+            s.loss == 0.0 && near(at(s, 0.02, 0.05), red) && near(at(s, 0.02, 0.95), green) && near(at(s, 0.98, 0.95), blue)
+        };
+        // a WonderSwan Color cartridge, a Videocart
+        for (folder, outline) in [("wswanc", 1.60), ("wswanc", 1.63), ("channelf", 0.72)] {
+            let photo = png(&cartridge(outline, shells(folder)[0].label, fields));
+            assert!(whole(&sticker(&photo, by_folder(folder).unwrap(), Shows::Media).unwrap()), "{folder} {outline}");
+        }
+        // a flat scan of a European Super Nintendo label: 78 x 28 mm, the
+        // model has the American one
+        let scan = png(&paint(780, 280, fields));
+        let snes = by_folder("snes").unwrap();
+        assert!(whole(&sticker(&scan, snes, Shows::Label).unwrap()));
+        // a box of that shape, or a label far from it, is cut as before
+        let cut = |img: &[u8], shows| sticker(img, snes, shows).unwrap().loss;
+        assert!((cut(&scan, Shows::Box) - (1.0 - 2.2857 * SQUEEZE / (780.0 / 280.0))).abs() < 0.01);
+        assert!((cut(&png(&paint(800, 200, fields)), Shows::Label) - (1.0 - 2.2857 * SQUEEZE / 4.0)).abs() < 0.01);
+        // so is the label of a 3.5" disk on a sleeve's model, with the disk
+        // around it
+        let photo = png_a(&disk_photo(true, true, [[150, 152, 155], [30, 60, 150]]));
+        assert!(sticker(&photo, by_folder("dos").unwrap(), Shows::Media).unwrap().loss > 0.1);
     }
 
     #[test]
@@ -1159,11 +1595,11 @@ mod tests {
         // up to SQUEEZE narrower or flatter it is all there
         for a in [1.0 / 1.11, 1.0, 1.11] {
             let img = paint((400.0 * a) as u32, 400, |x, y| art(x, y, 8.0));
-            assert_eq!(crop(&img, 1.0, false).1, 0.0, "{a}");
+            assert_eq!(crop(&img, 1.0, false, None).1, 0.0, "{a}");
         }
         // beyond that only the rest is cut
         let img = paint(800, 400, |x, y| art(x, y, 8.0));
-        let (out, loss) = crop(&img, 1.0, false);
+        let (out, loss) = crop(&img, 1.0, false, None);
         assert!((loss - (1.0 - SQUEEZE / 2.0)).abs() < 0.01 && !Sticker { data: Vec::new(), loss }.suits());
         assert_eq!(out.width(), 448);
     }
@@ -1174,11 +1610,12 @@ mod tests {
         out
     }
 
-    /// Three fields: where each corner of a label went shows.
+    /// Three fields: where each corner of a label went shows. (Not halves:
+    /// two flat patches side by side are what a disk's shutter looks like.)
     fn fields(x: f64, y: f64) -> [u8; 3] {
         if y < 0.5 {
             [200, 30, 30]
-        } else if x < 0.5 {
+        } else if x < 0.7 {
             [30, 200, 30]
         } else {
             [30, 30, 200]
@@ -1188,7 +1625,7 @@ mod tests {
     /// A photo of a 3.5" disk: the label in its box, the shutter with its
     /// window at the other end, and (`corner`) nothing where the corner
     /// beside the shutter is cut off. `up`: with the label end up.
-    fn disk_photo(up: bool, corner: bool, shutter: [u8; 3]) -> RgbaImage {
+    fn disk_photo(up: bool, corner: bool, [shutter, window]: [[u8; 3]; 2]) -> RgbaImage {
         let s = &shells("amiga600")[0];
         let b = if up { s.label } else { s.turned.unwrap() };
         RgbaImage::from_fn(480, 500, |px, py| {
@@ -1201,7 +1638,7 @@ mod tests {
             let c = if x > b[0] && x < b[2] && y > b[1] && y < b[3] {
                 fields((x - b[0]) / (b[2] - b[0]), (y - b[1]) / (b[3] - b[1]))
             } else if (0.24..0.76).contains(&dx) && dy > 0.66 {
-                if (0.56..0.68).contains(&dx) && dy > 0.72 { [25, 30, 70] } else { shutter }
+                if (0.32..0.43).contains(&dx) && dy > 0.70 { window } else { shutter }
             } else {
                 [30, 60, 150]
             };
@@ -1211,30 +1648,81 @@ mod tests {
 
     #[test]
     fn disks_either_way_up() {
-        let (silver, black) = ([150, 152, 155], [22, 22, 24]);
+        let (silver, black, brown) = ([[150, 152, 155], [30, 60, 150]], [[22, 22, 24], [30, 60, 150]], [[90, 60, 40], [200, 200, 196]]);
         for folder in ["amiga600", "atarist"] {
             let sys = by_folder(folder).unwrap();
-            // the cut corner tells, whatever the shutter is like; without it
-            // (a photo cut to the disk) a shutter of bare metal does
-            for (up, corner, shutter) in [(true, true, black), (false, true, black), (true, false, silver), (false, false, silver)] {
-                let s = sticker(&png_a(&disk_photo(up, corner, shutter)), sys, Shows::Media).unwrap();
-                assert!(s.suits() && s.loss < 0.02, "{folder} {up} {corner} {}", s.loss);
-                assert!(near(at(&s, 0.05, 0.05), [200, 30, 30]), "{folder} {up} {corner} {:?}", at(&s, 0.05, 0.05));
-                assert!(near(at(&s, 0.05, 0.95), [30, 200, 30]) && near(at(&s, 0.95, 0.95), [30, 30, 200]));
+            // the cut corner tells; without it (a photo cut to the disk) the
+            // shutter's window does, whatever the metal is like
+            for shutter in [silver, black, brown] {
+                for (up, corner) in [(true, true), (false, true), (true, false), (false, false)] {
+                    let s = sticker(&png_a(&disk_photo(up, corner, shutter)), sys, Shows::Media).unwrap();
+                    assert!(is_label(&s), "{folder} {up} {corner} {shutter:?} {}", s.loss);
+                }
             }
             // neither: it may be either way up
-            assert!(sticker(&png_a(&disk_photo(true, false, black)), sys, Shows::Media).is_err());
-            assert!(sticker(&png_a(&disk_photo(false, false, black)), sys, Shows::Media).is_err());
+            let plain = [[150, 152, 155]; 2];
+            assert!(sticker(&png_a(&disk_photo(true, false, plain)), sys, Shows::Media).is_err());
+            assert!(sticker(&png_a(&disk_photo(false, false, plain)), sys, Shows::Media).is_err());
         }
         // a DOS game's label is a strip: the upper part of such a disk's
-        let s = sticker(&png_a(&disk_photo(true, true, black)), by_folder("dos").unwrap(), Shows::Media).unwrap();
+        let dos = by_folder("dos").unwrap();
+        let s = sticker(&png_a(&disk_photo(true, true, black)), dos, Shows::Media).unwrap();
         assert!(s.suits() && near(at(&s, 0.5, 0.1), [200, 30, 30]), "{} {:?}", s.loss, at(&s, 0.5, 0.1));
+        // on a photo as wide as a 5.25" disk's too: none of the plastic
+        let disk = disk_photo(true, true, silver);
+        let wide = imageops::resize(&disk, 495, 500, imageops::FilterType::Triangle);
+        let s = sticker(&png_a(&wide), dos, Shows::Media).unwrap();
+        assert!([0.03, 0.97].iter().all(|x| near(at(&s, *x, 0.05), [200, 30, 30])), "{:?}", at(&s, 0.03, 0.05));
+        assert!(near(at(&s, 0.03, 0.95), [30, 200, 30]) && near(at(&s, 0.97, 0.95), [30, 30, 200]), "{:?}", at(&s, 0.03, 0.95));
+    }
+
+    #[test]
+    fn labels_on_a_jacket() {
+        // a 5.25" disk, black, its label in a box, the hub below; from `foot`
+        // on it is in its sleeve
+        let disk = |outline: f64, b: [f64; 4], foot: f64| {
+            paint(500, (500.0 / outline) as u32, move |x, y| {
+                let y = y / outline;
+                if y > foot {
+                    [225, 215, 200]
+                } else if x > b[0] && x < b[2] && y > b[1] && y < b[3] {
+                    fields((x - b[0]) / (b[2] - b[0]), (y - b[1]) / (b[3] - b[1]))
+                } else if (x - 0.5).powi(2) + (y - 0.5).powi(2) < 0.014 {
+                    [250, 250, 250]
+                } else {
+                    [18, 18, 17]
+                }
+            })
+        };
+        let whole = |s: &Sticker, from: f64, to: f64| {
+            s.loss == 0.0 && [0.04, 0.96].iter().all(|x| [from, to].iter().all(|y| near(at(s, *x, *y), fields(*x, if *y < 0.5 { 0.0 } else { 1.0 }))))
+        };
+        for folder in ["dos", "pc88", "x1"] {
+            let sys = by_folder(folder).unwrap();
+            // Mappy: on the left half, of nearly the model's shape
+            let s = sticker(&png(&disk(1.0, [0.02, 0.02, 0.48, 0.26], 1.0)), sys, Shows::Media).unwrap();
+            assert!(whole(&s, 0.05, 0.95), "{folder} {}", s.loss);
+            // Dream land, right across: whole, with more black above and below
+            let s = sticker(&png(&disk(1.0, [0.02, 0.02, 0.92, 0.30], 1.0)), sys, Shows::Media).unwrap();
+            assert!(whole(&s, 0.20, 0.80) && near(at(&s, 0.5, 0.02), JACKET) && near(at(&s, 0.5, 0.97), JACKET), "{folder}");
+            // Star Symphony, Plan 9: half in the sleeve, nothing of which shows
+            for outline in [1.02, 1.058, 1.13] {
+                let s = sticker(&png(&disk(outline, [0.02, 0.02, 0.50, 0.25], 0.27)), sys, Shows::Media).unwrap();
+                assert!(whole(&s, 0.05, 0.95), "{folder} {outline} {}", s.loss);
+            }
+            // no label to be found on the black (Dinosaur's is black too):
+            // the strip along the edge
+            let s = sticker(&png(&disk(1.0, [0.40, 0.10, 0.60, 0.16], 1.0)), sys, Shows::Media).unwrap();
+            assert!(s.loss == 0.0 && near(at(&s, 0.03, 0.5), [18, 18, 17]), "{folder} {}", s.loss);
+            // a wide flat scan of the label is not cut at its ends either
+            let s = sticker(&png(&paint(900, 280, fields)), sys, Shows::Label).unwrap();
+            assert!(whole(&s, 0.20, 0.80), "{folder} {}", s.loss);
+        }
     }
 
     #[test]
     fn floppy_disks_and_discs() {
         // a 5.25" disk: black, its label along the top edge, above the hub
-        assert!(shells("dos")[0].label[3] < 0.36);
         let floppy = paint(500, 500, |x, y| if x > 0.05 && x < 0.95 && y > 0.04 && y < 0.29 { art(x, y, 14.0) } else { DARK });
         // a CD: nothing of it at the corners
         let disc = RgbaImage::from_fn(400, 400, |x, y| {
@@ -1243,11 +1731,17 @@ mod tests {
             let r = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt();
             if (0.06..0.5).contains(&r) { Rgba([c[0], c[1], c[2], 255]) } else { Rgba([0, 0, 0, 0]) }
         });
+        let on_black = paint(420, 420, |x, y| {
+            let (x, y) = ((x - 0.5) * 1.05 + 0.5, (y - 0.5) * 1.05 + 0.5);
+            if (x - 0.5).powi(2) + (y - 0.5).powi(2) < 0.25 { [200, 200, 205] } else { [2, 2, 2] }
+        });
         for folder in ["dos", "pc88", "x1"] {
             let sys = by_folder(folder).unwrap();
             let s = sticker(&png(&floppy), sys, Shows::Media).unwrap();
             assert!(s.suits(), "{folder} {}", s.loss);
             assert!(sticker(&png_a(&disc), sys, Shows::Media).is_err(), "{folder}");
+            // the black around that one is not a disk's
+            assert!(sticker(&png(&on_black), sys, Shows::Media).is_err(), "{folder}");
         }
         assert!(sticker(&png_a(&disc), by_folder("amiga600").unwrap(), Shows::Media).is_err());
         // the games ScummVM runs came on both, and its model is the CD
@@ -1279,14 +1773,102 @@ mod tests {
         let atari = by_folder("atari800").unwrap();
         assert!(sticker(&png(&cartridge(0.83, shells("atari800")[0].label, fields)), atari, Shows::Media).unwrap().suits());
         assert!(sticker(&png(&tape(790)), atari, Shows::Media).is_err());
-        // the ZX81's is the cassette
-        assert!(sticker(&png(&tape(790)), by_folder("zx81").unwrap(), Shows::Media).unwrap().suits());
+        // the ZX81's is the cassette, and the Spectrum's and the CPC's, also
+        // on photos cut or scaled a bit unevenly (Double Dragon 1.458, 1K ZX
+        // Chess 1.824), but not a box front
+        for folder in ["zx81", "zxspectrum", "amstradcpc"] {
+            let sys = by_folder(folder).unwrap();
+            for w in [729, 790, 912] {
+                assert!(sticker(&png(&tape(w)), sys, Shows::Media).unwrap().suits(), "{folder} {w}");
+            }
+            assert!(sticker(&png(&tape(320)), sys, Shows::Media).is_err() && sticker(&png(&tape(667)), sys, Shows::Media).is_err());
+        }
         // a Commodore 64 game came on all sorts of things, each maker's
         // cartridge with its label at another place: no photo is used
         assert!(shells("c64").is_empty());
         // a PICO-8 cart's photo is the cart's picture
         let cart = paint(160, 205, |x, y| art(x, y, 8.0));
         assert!(sticker(&png(&cart), by_folder("pico8").unwrap(), Shows::Media).unwrap().loss < 0.02);
+    }
+
+    #[test]
+    fn the_users_own_picture() {
+        let made = |bytes: &[u8], sys: &System, shows: Shows| sticker(bytes, sys, shows).unwrap().data;
+        let plain = |bytes: &[u8], sys: &System, fit: label::Fit| {
+            let (w, h, px) = label::convert(bytes, sys.aspect(), fit).unwrap();
+            label::encode(w, h, &px)
+        };
+        let [nes, snes, wonderswan, spectrum, arcade] = ["nes", "snes", "wswanc", "zxspectrum", "mame"].map(|f| by_folder(f).unwrap());
+        // a photo of the cartridge: its label, like a scraped one
+        let photo = png(&cartridge(0.90, shells("nes")[0].label, |x, y| art(x, y, 9.0)));
+        assert!(own_sticker(&photo, nes).unwrap() == made(&photo, nes, Shows::Media));
+        // an American Super Nintendo box (1000 x 730) has the outline of a
+        // cartridge, but is a picture up to its edges: the part with the title
+        let front = |w: u32, h: u32| {
+            png(&paint(w, h, |x, y| if y < 0.25 { art(x, y, 24.0) } else { fields(x * 7.0 % 1.0, y * 5.0 % 1.0) }))
+        };
+        let snes_box = front(500, 365);
+        assert!(sticker(&snes_box, snes, Shows::Media).is_ok());
+        assert!(own_sticker(&snes_box, snes).unwrap() == made(&snes_box, snes, Shows::Box));
+        assert!(own_sticker(&snes_box, snes).unwrap() != plain(&snes_box, snes, label::Fit::Crop));
+        // one that is near the label's shape was cut for it: its middle
+        let near = front(560, 260);
+        assert!(own_sticker(&near, snes).unwrap() == plain(&near, snes, label::Fit::Crop));
+        // a cut-out cartridge whose label goes round its edge, by its cut
+        // corners; without them it may be anything
+        let mut cut = rgba(&paint(805, 500, |x, y| art(x, y, 37.0)));
+        let uncut = png_a(&cut);
+        for (x, y) in (0..60).flat_map(|y| (0..60).map(move |x| (x, y))) {
+            for x in [x, 804 - x] {
+                cut.put_pixel(x, 499 - y, Rgba([0, 0, 0, 0]));
+            }
+        }
+        assert!(own_sticker(&png_a(&cut), wonderswan).unwrap() == made(&png_a(&cut), wonderswan, Shows::Media));
+        assert!(own_sticker(&uncut, wonderswan).unwrap() == made(&uncut, wonderswan, Shows::Box));
+        // a card by the black end with its contacts: a HuCard whose label is
+        // plain, and a Sega Card, most of whose label is not in its box
+        let card = |label: [f64; 4], end: (f64, f64), pins: (f64, f64)| {
+            png(&paint(320, 500, |x, y| {
+                if x > label[0] && x < label[2] && y > label[1] && y < label[3] {
+                    let title = (0.2..0.8).contains(&x) && (0.06..0.12).contains(&(y - label[1]));
+                    if title && (x * 40.0) as u32 % 3 != 0 { [250, 220, 90] } else { [40, 60, 200] }
+                } else if (pins.0..pins.1).contains(&y) && (0.08..0.92).contains(&x) && (x * 80.0) as u32 % 2 == 0 {
+                    [200, 160, 60]
+                } else if (end.0..end.1).contains(&y) && (0.03..0.97).contains(&x) {
+                    [24, 24, 26]
+                } else {
+                    [236, 236, 232]
+                }
+            }))
+        };
+        let [engine, master] = ["pcengine", "mastersystem"].map(|f| by_folder(f).unwrap());
+        let hu = card(shells("pcengine")[0].label, (0.0, 0.30), (0.01, 0.05));
+        assert!(own_sticker(&hu, engine).unwrap() == made(&hu, engine, Shows::Media));
+        let sega = card([0.055, 0.045, 0.945, 0.62], (0.66, 1.0), (0.86, 0.95));
+        assert!(own_sticker(&sega, master).unwrap() == made(&sega, master, Shows::Media));
+        // a front of that shape is not one
+        let front_of = |h: u32| front(320, h);
+        assert!(own_sticker(&front_of(500), engine).unwrap() == made(&front_of(500), engine, Shows::Box));
+        assert!(own_sticker(&front_of(500), master).unwrap() == made(&front_of(500), master, Shows::Box));
+        // a cassette by its reels, and a screenshot as wide as one (320 x 200)
+        let tape = png(&paint(790, 500, |x, y| {
+            let reel = |cx: f64| ((x - cx) * 1.58).powi(2) + (y - 0.43).powi(2) < 0.005;
+            if reel(0.3) || reel(0.7) { [20, 20, 20] } else if y < 0.75 { [230, 230, 220] } else { DARK }
+        }));
+        assert!(own_sticker(&tape, spectrum).unwrap() == made(&tape, spectrum, Shows::Media));
+        let screen = front(320, 200);
+        assert!(sticker(&screen, spectrum, Shows::Media).is_ok());
+        assert!(own_sticker(&screen, spectrum).unwrap() == made(&screen, spectrum, Shows::Box));
+        // on a screen all of it, as a scraped title screen
+        assert!(own_sticker(&screen, arcade).unwrap() == plain(&screen, arcade, label::Fit::Screen));
+        // any picture will do, however thin or small it is
+        for (w, h) in [(1, 1), (1, 200), (300, 1), (3, 40), (250, 12), (15, 15), (16, 127), (300, 16)] {
+            let bytes = png(&paint(w, h, |x, y| art(x, y, 5.0)));
+            for sys in [nes, snes, wonderswan, spectrum, arcade, by_folder("dos").unwrap(), by_folder("psx").unwrap()] {
+                assert!(own_sticker(&bytes, sys).is_ok_and(|d| label::valid_bytes(&d)), "{} {w} x {h}", sys.folder);
+            }
+        }
+        assert!(own_sticker(b"not a picture", nes).is_err());
     }
 
     #[test]
@@ -1297,6 +1879,7 @@ mod tests {
         let mut clear = RgbaImage::from_pixel(600, 600, Rgba([0, 0, 0, 0]));
         imageops::replace(&mut clear, &rgba(&photo), 20, 30);
         clear.put_pixel(5, 5, Rgba([0, 0, 0, 30]));
+        clear.put_pixel(490, 540, Rgba([0, 0, 0, 190]));
         assert_eq!(Ground::of(&clear), Ground::Clear);
         assert_eq!(outline(&clear, Ground::Clear).dimensions(), photo.dimensions());
         // a picture all over: nothing to cut it to

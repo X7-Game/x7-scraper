@@ -59,10 +59,15 @@ pub enum Fit {
 }
 
 /// how much of the picture is lost when it is centre-cropped to `aspect`
-fn crop_loss(w: u32, h: u32, aspect: f64) -> f64 {
+pub fn crop_loss(w: u32, h: u32, aspect: f64) -> f64 {
     let a = w as f64 / h as f64;
     1.0 - (a / aspect).min(aspect / a)
 }
+
+/// The most memory a picture may take, unpacked (85 megapixels without
+/// transparency): one that claims more is damaged, or made to fill the memory,
+/// and the program would end without a word.
+const MAX_PICTURE: u64 = 256 << 20;
 
 /// The picture, upright: a JPEG may store it the way the camera was held
 /// and say so in its EXIF orientation tag (mklabel.py's exif_transpose).
@@ -74,6 +79,9 @@ fn decode_upright(bytes: &[u8]) -> Result<image::DynamicImage, String> {
         .into_decoder()
         .map_err(|e| format!("picture: {e}"))?;
     let mut dec = dec;
+    if dec.total_bytes() > MAX_PICTURE {
+        return Err("picture: too big".into());
+    }
     let orientation = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| format!("picture: {e}"))?;
     img.apply_orientation(orientation);
@@ -118,7 +126,12 @@ pub fn pack(img: &RgbImage, aspect: f64) -> (u32, u32, Vec<u16>) {
 
 /// The picture (PNG, JPEG, ...) as a label for the aspect: (w, h, pixels).
 pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16>), String> {
-    let rgb = on_white(&read(bytes)?);
+    Ok(shape(&read(bytes)?, aspect, fit))
+}
+
+/// The same for a picture that has been read.
+pub fn shape(img: &RgbaImage, aspect: f64, fit: Fit) -> (u32, u32, Vec<u16>) {
+    let rgb = on_white(img);
     let (w, h) = rgb.dimensions();
     let r = |v: f64| (v + 0.5).floor().max(1.0) as u32;
     let wide = w as f64 / h as f64 > aspect;
@@ -134,7 +147,7 @@ pub fn convert(bytes: &[u8], aspect: f64, fit: Fit) -> Result<(u32, u32, Vec<u16
         let (x0, y0) = ((w - nw) / 2, (h - nh) / 2);
         imageops::crop_imm(&rgb, x0, y0, nw, nh).to_image()
     };
-    Ok(pack(&cropped, aspect))
+    pack(&cropped, aspect)
 }
 
 pub fn encode(w: u32, h: u32, px: &[u16]) -> Vec<u8> {
@@ -184,6 +197,27 @@ mod tests {
         assert_eq!(label_size(2.2857), (128, 56));
         assert_eq!(label_size(1.0), (128, 128));
         assert_eq!(label_size(0.8155), (104, 128));
+    }
+
+    #[test]
+    fn a_picture_that_claims_too_much() {
+        // a PNG of 200000 x 200000 pixels with nothing in it
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8], data: &[u8]| {
+            png.extend((data.len() as u32).to_be_bytes());
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(kind);
+            crc.update(data);
+            png.extend(kind);
+            png.extend(data);
+            png.extend(crc.finalize().to_be_bytes());
+        };
+        let mut head = [200_000u32.to_be_bytes(), 200_000u32.to_be_bytes()].concat();
+        head.extend([8, 6, 0, 0, 0]);
+        chunk(b"IHDR", &head);
+        chunk(b"IDAT", &[]);
+        chunk(b"IEND", &[]);
+        assert_eq!(read(&png).unwrap_err(), "picture: too big");
     }
 
     #[test]

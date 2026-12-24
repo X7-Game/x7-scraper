@@ -3,7 +3,7 @@
 // the frontend's built-in sunset for a game without one (r3d.c
 // label_make()).
 
-import { api } from "./api";
+import { api, type Game } from "./api";
 import { cropRect, type R3D, type Tex } from "./r3d";
 
 const RGB = (r: number, g: number, b: number) => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
@@ -62,8 +62,14 @@ export function labelBar(area: number): boolean {
   return u0 <= BAR_X0 / LABEL_W && u1 >= (BAR_X1 + 1) / LABEL_W && v0 <= BAR_Y0 / LABEL_H && v1 >= (BAR_Y1 + 1) / LABEL_H;
 }
 
+interface Picture {
+  w: number;
+  h: number;
+  px: Uint16Array;
+}
+
 /** an .x7l file (base64) as its picture, or null when it is not one */
-export function decodeX7l(b64: string): { w: number; h: number; px: Uint16Array } | null {
+export function decodeX7l(b64: string): Picture | null {
   const bin = atob(b64);
   if (bin.length < 8 || bin.slice(0, 4) !== "X7L1") return null;
   const w = bin.charCodeAt(4) | (bin.charCodeAt(5) << 8);
@@ -74,7 +80,33 @@ export function decodeX7l(b64: string): { w: number; h: number; px: Uint16Array 
   return { w, h, px };
 }
 
-type Slot = { state: "loading" } | { state: "missing" } | { state: "loaded"; tex: Tex; used: number };
+type Slot = { state: "loading" } | { state: "missing" } | { state: "loaded"; tex: Tex; used: number; pic: Picture; url?: string };
+
+/**
+ * The picture as a PNG for the page (a data: URL), with 4x4 pixels for each of
+ * its own: they stay sharp and even, however large it is shown.
+ */
+function pngOf({ w, h, px }: Picture): string {
+  const c = document.createElement("canvas");
+  c.width = w * 4;
+  c.height = h * 4;
+  const d = new ImageData(c.width, c.height);
+  const out = new Uint32Array(d.data.buffer); // ABGR
+  for (let i = 0; i < out.length; i++) {
+    const v = px[(Math.trunc(i / c.width) >> 2) * w + ((i % c.width) >> 2)];
+    const r = v >> 11, g = (v >> 5) & 0x3f, b = v & 0x1f;
+    out[i] = 0xff000000 | (((b << 3) | (b >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | (r << 3) | (r >> 2);
+  }
+  c.getContext("2d")!.putImageData(d, 0, 0);
+  return c.toDataURL();
+}
+
+/** a sticker as it is, not on its cartridge: its size and its picture's URL */
+export interface Flat {
+  w: number;
+  h: number;
+  url: string;
+}
 
 /**
  * The label cache: the pictures of the games near the carousel's centre,
@@ -87,7 +119,13 @@ export class Labels {
   private busy = false;
   /** the sunset with its title bar (true) and without */
   private sunsets = new Map<boolean, Tex>();
-  constructor(private r: R3D, private limit = 40) {}
+  constructor(private r: R3D, private limit = 40) {
+    // the textures went with the old context: everything is read again
+    r.onRestored = () => {
+      this.slots.clear();
+      this.sunsets.clear();
+    };
+  }
 
   private k(folder: string, key: string) {
     return `${folder}\u0000${key}`;
@@ -106,24 +144,35 @@ export class Labels {
   }
 
   /** the picture if it is cached; asks for it when it is not */
-  get(card: string, folder: string, key: string, hasLabel: boolean): Tex | null {
-    const id = this.k(folder, key);
+  get(card: string, folder: string, g: Game): Tex | null {
+    const id = this.k(folder, g.key);
     const s = this.slots.get(id);
     if (s?.state === "loaded") {
       s.used = ++this.clock;
       return s.tex;
     }
-    if (!hasLabel || s) return null;
+    if (!(g.hasLabel || g.ownPicture) || s) return null;
     if (!this.busy) {
       this.busy = true;
-      this.slots.set(id, { state: "loading" });
+      const mine: Slot = { state: "loading" };
+      this.slots.set(id, mine);
+      // a new sticker, or another card, can come first: the answer is old then
+      const waits = () => this.slots.get(id) === mine;
       api
-        .readLabel(card, folder, key)
-        .then((b64) => this.put(folder, key, b64))
-        .catch(() => this.slots.set(id, { state: "missing" }))
+        .readLabel(card, folder, g)
+        .then((b64) => waits() && this.put(folder, g.key, b64))
+        .catch(() => waits() && this.slots.set(id, { state: "missing" }))
         .finally(() => (this.busy = false));
     }
     return null;
+  }
+
+  /** the picture get() has on the cartridge, flat. Null: there is none; undefined: not read yet */
+  flat(folder: string, key: string): Flat | null | undefined {
+    const s = this.slots.get(this.k(folder, key));
+    if (s?.state !== "loaded") return s?.state === "missing" ? null : undefined;
+    s.url ??= pngOf(s.pic);
+    return { w: s.pic.w, h: s.pic.h, url: s.url };
   }
 
   /** a new picture (or none) for the game, e.g. just scraped */
@@ -136,7 +185,7 @@ export class Labels {
       this.slots.set(id, { state: "missing" });
       return;
     }
-    this.slots.set(id, { state: "loaded", tex: this.r.texture(d.w, d.h, d.px), used: ++this.clock });
+    this.slots.set(id, { state: "loaded", tex: this.r.texture(d.w, d.h, d.px), used: ++this.clock, pic: d });
     this.evict();
   }
 

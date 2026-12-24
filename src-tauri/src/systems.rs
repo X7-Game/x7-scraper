@@ -122,10 +122,10 @@ pub static SYSTEMS: &[System] = &[
     sys!("intellivision", "Intellivision", "intellivision", &[115]),
     sys!("vectrex", "Vectrex", "vectrex", &[102]),
     sys!("o2em", "Odyssey² / Videopac", "o2em", &[104]),
-    sys!("msx1", "MSX", "msx1", &[113]),
-    sys!("msx2", "MSX2", "msx2", &[116, 113]),
-    sys!("zxspectrum", "ZX Spectrum", "zxspectrum", &[76]),
-    sys!("amstradcpc", "Amstrad CPC", "amstradcpc", &[65]),
+    sys!("msx1", "MSX", &[113], Face::Computer),
+    sys!("msx2", "MSX2", &[116, 113], Face::Computer),
+    sys!("zxspectrum", "ZX Spectrum", &[76], Face::Computer),
+    sys!("amstradcpc", "Amstrad CPC", &[65], Face::Computer),
     sys!("pico8", "PICO-8", &[234], Face::Own),
     sys!("psx", "PlayStation", "psx", &[57]),
     // Neo Geo cartridges: the AES label and box, the title screen last
@@ -262,9 +262,12 @@ mod tests {
             let board = s.face == Face::Board;
             assert_eq!(board, ["mame", "fbneo", "openbor"].contains(&s.folder), "{}", s.folder);
             assert!(!board || s.screen());
-            // every one before this update is as it was
+            // the ones the console lists: consoles, arcade boards, PICO-8 and
+            // four home computers
             if SYSTEMS.iter().position(|x| x.folder == s.folder).unwrap() < LISTED && s.folder != "pico8" {
-                assert!(matches!(s.face, Face::Label | Face::Board), "{}", s.folder);
+                let computer = ["msx1", "msx2", "zxspectrum", "amstradcpc"].contains(&s.folder);
+                assert_eq!(s.face == Face::Computer, computer, "{}", s.folder);
+                assert!(computer || matches!(s.face, Face::Label | Face::Board), "{}", s.folder);
             }
         }
         assert_eq!(by_folder("pico8").unwrap().face, Face::Own);

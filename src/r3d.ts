@@ -135,8 +135,8 @@ uniform vec3 uCamC;
 uniform vec2 uDistF;
 uniform vec3 uItem;
 uniform vec2 uPc;
-// the console's screen inside the canvas: its left and top, and half the
-// canvas's size (all in console pixels)
+// the console's screen inside the picture: its left and top, and half the
+// picture's size (all in console pixels)
 uniform vec4 uScreen;
 out vec3 vWorld;
 out vec3 vCol;
@@ -205,27 +205,52 @@ void main() {
 interface Gpu {
   vao: WebGLVertexArrayObject;
   count: number;
+  /** the context it was made in (R3D.context) */
+  context: number;
 }
 
 export class R3D {
   gl: WebGL2RenderingContext;
-  prog: WebGLProgram;
+  prog!: WebGLProgram;
+  /** a new graphics driver, a computer that slept: the context goes, and a new one comes */
+  private lost = false;
+  private context = 0;
+  /** the textures of before are gone */
+  onRestored = () => {};
   u: Record<string, WebGLUniformLocation | null> = {};
-  /** the canvas's size and where the console's 320x240 screen sits in it */
+  /** the picture's size and where the console's 320x240 screen sits in it */
   w = 320;
   h = 240;
   ox = 0;
   oy = 0;
+  /** the picture at that size, before end() enlarges it into the canvas */
+  private low!: { fb: WebGLFramebuffer; colour: WebGLRenderbuffer; depth: WebGLRenderbuffer; w: number; h: number };
 
   constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", {
       antialias: false,
-      depth: true,
+      depth: false, // the picture before it is enlarged has its own
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
     });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
+    this.init();
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault(); // else it never comes back
+      this.lost = true;
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.context++;
+      this.init();
+      this.lost = false;
+      this.onRestored();
+    });
+  }
+
+  /** what a new context needs: the shaders and the settings */
+  private init() {
+    const gl = this.gl;
     const sh = (type: number, src: string) => {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, src);
@@ -251,10 +276,12 @@ export class R3D {
     gl.frontFace(gl.CCW);
     gl.cullFace(gl.BACK);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    this.low = { fb: gl.createFramebuffer()!, colour: gl.createRenderbuffer()!, depth: gl.createRenderbuffer()!, w: 0, h: 0 };
   }
 
   private upload(m: Mesh): Gpu {
-    if (m.gpu) return m.gpu as Gpu;
+    const old = m.gpu as Gpu | undefined;
+    if (old?.context === this.context) return old;
     const gl = this.gl;
     const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
@@ -270,7 +297,7 @@ export class R3D {
     buf(m.uv, 2, 2);
     buf(m.img, 3, 1);
     gl.bindVertexArray(null);
-    const g = { vao, count: m.ntris * 3 };
+    const g = { vao, count: m.ntris * 3, context: this.context };
     m.gpu = g;
     return g;
   }
@@ -293,20 +320,49 @@ export class R3D {
   }
 
   /**
-   * A canvas wider or taller than the console's screen: ox, oy console
-   * pixels around it on each side, so what lies past its edges shows.
+   * A picture wider or taller than the console's screen: ox, oy console
+   * pixels around it on each side, so what lies past its edges shows. The
+   * canvas has k x k pixels for each of the console's, all the same size;
+   * the browser only makes it a little smaller, and smooth, where that is
+   * not what the screen has (Windows at 125 %).
    */
-  resize(ox: number, oy: number) {
+  resize(ox: number, oy: number, k: number) {
     this.ox = ox;
     this.oy = oy;
     this.w = 320 + 2 * ox;
     this.h = 240 + 2 * oy;
-    if (this.canvas.width !== this.w) this.canvas.width = this.w;
-    if (this.canvas.height !== this.h) this.canvas.height = this.h;
+    if (this.canvas.width !== this.w * k) this.canvas.width = this.w * k;
+    if (this.canvas.height !== this.h * k) this.canvas.height = this.h * k;
+  }
+
+  /** what is drawn from now on goes into the picture at the console's size */
+  private bindLow() {
+    const gl = this.gl;
+    const low = this.low;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, low.fb);
+    if (low.w === this.w && low.h === this.h) return;
+    low.w = this.w;
+    low.h = this.h;
+    const part = (b: WebGLRenderbuffer, format: number, at: number) => {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, b);
+      gl.renderbufferStorage(gl.RENDERBUFFER, format, low.w, low.h);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b);
+    };
+    part(low.colour, gl.RGBA8, gl.COLOR_ATTACHMENT0);
+    part(low.depth, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT);
+  }
+
+  /** the picture into the canvas */
+  end() {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, this.w, this.h, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.COLOR_BUFFER_BIT, gl.NEAREST);
   }
 
   begin() {
+    if (this.lost) return;
     const gl = this.gl;
+    this.bindLow();
     gl.viewport(0, 0, this.w, this.h);
     gl.clearColor(1, 1, 1, 1);
     gl.clearDepth(1);
@@ -316,6 +372,7 @@ export class R3D {
   }
 
   draw(it: Item) {
+    if (this.lost) return;
     const gl = this.gl;
     const m = it.mesh;
     const cam = it.cam;

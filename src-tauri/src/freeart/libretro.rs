@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use tokio::sync::OnceCell;
 
-use super::net::{dec, enc, Net};
+use super::net::{dec, enc, Net, NetError};
 use super::{boxart_match, Kind, Wanted};
 
 use crate::freeart::romident;
@@ -146,6 +146,16 @@ pub fn sources(folder: &str) -> Vec<Source> {
 pub const ARCADE_DIRS: &[&str] = &["fbneo-split", "mame"];
 
 // ---- DAT -------------------------------------------------------------------------------
+
+/// What a game file is called in the DATs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Identified {
+    /// for certain: by its checksum or its name, a disc by its serial
+    pub names: Vec<String>,
+    /// a Game Boy Advance file by the game code in its header: a hack
+    /// ("Pokemon Unbound") still has the code of the game it was made from
+    pub by_code: Vec<String>,
+}
 
 /// Canonical names by CRC, by serial and by dump file name.
 pub struct Dat {
@@ -300,6 +310,20 @@ pub fn parse_listing(html: &str) -> HashSet<String> {
         .collect()
 }
 
+/// The same from GitHub's list of a set's repository, and whether that is
+/// complete: GitHub cuts a long one short and says so.
+fn parse_tree(json: &str, kind: Kind) -> Option<(HashSet<String>, bool)> {
+    let json: serde_json::Value = serde_json::from_str(json).ok()?;
+    let prefix = format!("{}/", thumb_dir(kind));
+    let names = json.get("tree")?.as_array()?.iter()
+        .filter_map(|e| e.get("path")?.as_str())
+        .filter_map(|p| p.strip_prefix(&prefix))
+        .filter_map(|p| p.strip_suffix(".png"))
+        .map(str::to_string)
+        .collect();
+    Some((names, json["truncated"] != true))
+}
+
 pub fn thumb_dir(kind: Kind) -> &'static str {
     match kind {
         Kind::Box => "Named_Boxarts",
@@ -326,6 +350,8 @@ pub fn thumb_urls(set: &str, kind: Kind, name: &str) -> Vec<String> {
 /// An image the finder downloaded, and the name it matched.
 pub struct Found {
     pub bytes: Vec<u8>,
+    /// found by the file's game code only, which a hack has too
+    pub guess: bool,
     /// the thumbnail's name (for the tests and the log)
     #[allow(dead_code)]
     pub name: String,
@@ -333,7 +359,8 @@ pub struct Found {
 
 // ---- session ---------------------------------------------------------------------------
 
-/// DATs / lists whose download failed, tried again after a minute.
+/// DATs / lists that could not be had are asked for again after a minute (a
+/// server that is down answers at once then, see [super::net::Health]).
 const RETRY: Duration = Duration::from_secs(60);
 const DAT_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const INDEX_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -349,7 +376,7 @@ pub struct Session {
     dats: Mutex<HashMap<String, DatCell>>,
     indexes: Mutex<HashMap<(String, Kind), IndexCell>>,
     titles: Mutex<HashMap<(String, Kind), Arc<TitleIndex>>>,
-    identified: Mutex<HashMap<(String, PathBuf), Vec<String>>>,
+    identified: Mutex<HashMap<(String, PathBuf), Identified>>,
     failed_at: Mutex<HashMap<String, Instant>>,
 }
 
@@ -376,6 +403,12 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_file_name(format!("{name}.new"));
     tokio::fs::write(&tmp, bytes).await.map_err(|e| e.to_string())?;
     tokio::fs::rename(&tmp, path).await.map_err(|e| e.to_string())
+}
+
+/// Every DAT has games. A web page in its place (a login or a filter) has
+/// none: it must not replace the copy in the cache.
+fn is_dat(text: &str) -> bool {
+    text.contains("game (") || text.contains("machine (")
 }
 
 impl Session {
@@ -424,10 +457,16 @@ impl Session {
         let path = self.cache.join("libretro").join("dat").join(format!("{}.dat", src.dat));
         let url = dat_url(src);
         let (exists, stale) = file_state(&path, DAT_MAX_AGE).await;
+        let mut kept = None;
+        if exists {
+            kept = tokio::fs::read_to_string(&path).await.ok().filter(|t| is_dat(t));
+        }
         let mut fresh = None;
-        if !exists || stale {
+        if kept.is_none() || stale {
             match self.net.get_text(&url).await {
-                Ok(Some(t)) if !t.trim().is_empty() => fresh = Some(t),
+                Ok(Some(t)) if is_dat(&t) => fresh = Some(t),
+                // (one that is not there won't come: no game waits for it)
+                Ok(None) => eprintln!("{url}: not there"),
                 _ => {
                     self.failed_at.lock().unwrap().insert(key.clone(), Instant::now());
                 }
@@ -441,14 +480,8 @@ impl Session {
             }
             return dat;
         }
-        if exists {
-            if let Ok(text) = tokio::fs::read_to_string(&path).await {
-                if !text.trim().is_empty() {
-                    return tokio::task::spawn_blocking(move || Dat::parse(&text)).await.ok().map(Arc::new);
-                }
-            }
-        }
-        None
+        let text = kept?;
+        tokio::task::spawn_blocking(move || Dat::parse(&text)).await.ok().map(Arc::new)
     }
 
     /// The names a thumbnail set has, from its server listing or from the
@@ -492,24 +525,28 @@ impl Session {
                 enc(set),
                 thumb_dir(kind)
             );
-            let names = self.net.get_text(&listing).await.ok().flatten()
-                .map(|html| parse_listing(&html))
-                .filter(|n| !n.is_empty());
-            let names = match names {
-                Some(n) => Some(n),
-                None => self.github_tree(set, kind).await.filter(|n| !n.is_empty()),
-            };
-            match names {
+            let page = self.net.get_text(&listing).await;
+            let there = !matches!(page, Ok(None));
+            let names = page.ok().flatten().map(|html| (parse_listing(&html), true));
+            match names.filter(|(n, _)| !n.is_empty()) {
                 Some(n) => fresh = Some(n),
-                None => {
-                    self.failed_at.lock().unwrap().insert(fail_key.clone(), Instant::now());
-                }
+                None => match self.github_tree(set, kind).await {
+                    Ok(Some(n)) if !n.0.is_empty() => fresh = Some(n),
+                    // (there is no such set in either place)
+                    Ok(_) if !there => eprintln!("{listing}: not there"),
+                    _ => {
+                        self.failed_at.lock().unwrap().insert(fail_key.clone(), Instant::now());
+                    }
+                },
             }
         }
-        if let Some(names) = fresh {
-            let mut lines: Vec<&str> = names.iter().map(String::as_str).collect();
-            lines.sort_unstable();
-            let _ = write_atomic(&path, lines.join("\n").as_bytes()).await;
+        if let Some((names, whole)) = fresh {
+            // (a part of the list does for this scrape, not for a week)
+            if whole {
+                let mut lines: Vec<&str> = names.iter().map(String::as_str).collect();
+                lines.sort_unstable();
+                let _ = write_atomic(&path, lines.join("\n").as_bytes()).await;
+            }
             self.failed_at.lock().unwrap().remove(&fail_key);
             return Some(Arc::new(names));
         }
@@ -524,23 +561,15 @@ impl Session {
         None
     }
 
-    /// The same list from the set's GitHub repository.
-    async fn github_tree(&self, set: &str, kind: Kind) -> Option<HashSet<String>> {
-        let dir = thumb_dir(kind);
+    /// The same list from the set's GitHub repository, and whether it is all
+    /// of it. None: there is no such repository.
+    async fn github_tree(&self, set: &str, kind: Kind) -> Result<Option<(HashSet<String>, bool)>, NetError> {
         let url = format!(
             "https://api.github.com/repos/libretro-thumbnails/{}/git/trees/HEAD?recursive=1",
             set.replace(' ', "_")
         );
-        let text = self.net.get_text(&url).await.ok()??;
-        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-        let prefix = format!("{dir}/");
-        let names = json.get("tree")?.as_array()?.iter()
-            .filter_map(|e| e.get("path")?.as_str())
-            .filter_map(|p| p.strip_prefix(&prefix))
-            .filter_map(|p| p.strip_suffix(".png"))
-            .map(str::to_string)
-            .collect();
-        Some(names)
+        let Some(text) = self.net.get_text(&url).await? else { return Ok(None) };
+        parse_tree(&text, kind).map(Some).ok_or_else(|| NetError::Refused("GitHub sent something else".into()))
     }
 
     /// Whether a list or DAT for this source could not be had at all, for
@@ -577,7 +606,7 @@ impl Session {
     }
 
     /// Canonical names for one source's DAT, memoized per (dat, path).
-    async fn identified_for(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
+    async fn identified_for(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Identified {
         let key = (src.dat.to_string(), path.to_path_buf());
         if let Some(v) = self.identified.lock().unwrap().get(&key) {
             return v.clone();
@@ -586,9 +615,9 @@ impl Session {
         self.identified.lock().unwrap().entry(key).or_insert_with(|| names.clone()).clone()
     }
 
-    async fn identify_one(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
+    async fn identify_one(&self, src: &Source, folder: &str, path: &Path, crc_hint: Option<&str>) -> Identified {
         let Some(dat) = self.dat(src).await else {
-            return Vec::new();
+            return Identified::default();
         };
         let p = path.to_path_buf();
         let f = folder.to_string();
@@ -615,24 +644,30 @@ impl Session {
         for c in crcs {
             push_unique(&mut names, dat.crc(&c));
         }
+        let mut by_code = Vec::new();
         for s in serials {
-            push_unique(&mut names, dat.serial(&s));
+            push_unique(if folder == "gba" { &mut by_code } else { &mut names }, dat.serial(&s));
         }
         let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         push_unique(&mut names, dat.file(&file_name));
+        let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if is_zip || ARCADE_DIRS.contains(&src.dir) {
-            let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             push_unique(&mut names, dat.file(&stem));
         }
-        names
+        // the code is right when the file goes by that title too
+        let title = boxart_match::loose_title(&stem);
+        let (right, by_code) = by_code.into_iter().partition(|n| boxart_match::loose_title(n) == title);
+        push_unique(&mut names, right);
+        Identified { names, by_code }
     }
 
     /// Canonical names over all of a folder's sources, in MainUI order.
-    pub async fn identify(&self, folder: &str, path: &Path, crc_hint: Option<&str>) -> Vec<String> {
-        let mut out = Vec::new();
+    pub async fn identify(&self, folder: &str, path: &Path, crc_hint: Option<&str>) -> Identified {
+        let mut out = Identified::default();
         for src in sources(folder) {
-            let names = self.identified_for(&src, folder, path, crc_hint).await;
-            push_unique(&mut out, names);
+            let one = self.identified_for(&src, folder, path, crc_hint).await;
+            push_unique(&mut out.names, one.names);
+            push_unique(&mut out.by_code, one.by_code);
         }
         out
     }
@@ -640,14 +675,27 @@ impl Session {
     /// The LIBRETRO branch of MainUI's find(): each source's own names first,
     /// then all of them, then the thumbnail download. A GitHub symlink (a
     /// short text file ending in .png) is followed, up to two levels.
-    /// What ScreenScraper calls the game is tried by title last.
-    pub async fn find(&self, g: &Wanted<'_>, kind: Kind) -> Result<Option<Found>, String> {
-        let mut err: Option<String> = None;
-        let all = if g.picked { Vec::new() } else { self.identify(g.folder, g.path, g.crc).await };
+    /// What ScreenScraper calls the game is tried by title then, and last
+    /// what a Game Boy Advance file's game code says.
+    pub async fn find(&self, g: &Wanted<'_>, kind: Kind) -> Result<Option<Found>, NetError> {
+        let mut err: Option<NetError> = None;
+        // the first that says a picture was not to be had goes before the
+        // one that says a list is missing
+        let trouble = |err: &mut Option<NetError>, e: NetError| {
+            if matches!(err, None | Some(NetError::Refused(_))) {
+                *err = Some(e);
+            }
+        };
+        let all = if g.picked { Identified::default() } else { self.identify(g.folder, g.path, g.crc).await };
         for src in sources(g.folder) {
             let available = self.index(src.thumbs, kind).await;
-            if self.list_failed(src.thumbs, kind, &src) && err.is_none() {
-                err = Some("libretro's lists couldn't be downloaded".to_string());
+            if self.list_failed(src.thumbs, kind, &src) {
+                let why = "libretro's lists couldn't be downloaded".to_string();
+                // Without the DAT most games are still found by their names:
+                // it was asked. (Some providers block GitHub, which has the
+                // DATs, for good.)
+                let e = if available.is_some() { NetError::Refused(why) } else { NetError::Down(why) };
+                trouble(&mut err, e);
             }
             let avail = available.as_ref().map(|a| a.as_ref());
             let titles = available.as_ref().map(|a| self.titles_for(src.thumbs, kind, a));
@@ -655,23 +703,23 @@ impl Session {
             let mut name = None;
             if !g.picked {
                 let one = self.identified_for(&src, g.folder, g.path, g.crc).await;
-                name = boxart_match::pick(&one, g.stem, avail, g.prefs, titles_ref)
-                    .or_else(|| boxart_match::pick(&all, g.stem, avail, g.prefs, titles_ref));
+                name = boxart_match::pick(&one.names, g.stem, avail, g.prefs, titles_ref)
+                    .or_else(|| boxart_match::pick(&all.names, g.stem, avail, g.prefs, titles_ref));
             }
             // (without the set's list any name would do)
-            if name.is_none() && avail.is_some() {
-                name = g.known.iter().find_map(|k| boxart_match::pick(&[], k, avail, g.prefs, titles_ref));
-            }
+            let of = |names: &[String]| {
+                let mut names = names.iter().filter(|_| avail.is_some());
+                names.find_map(|n| boxart_match::pick(&[], n, avail, g.prefs, titles_ref))
+            };
+            name = name.or_else(|| of(g.known));
+            let guess = name.is_none();
+            name = name.or_else(|| of(g.by_code(&all)));
             let Some(name) = name else { continue };
             for url in thumb_urls(src.thumbs, kind, &name) {
                 match self.download_image(&url, 0).await {
-                    Ok(Some(bytes)) => return Ok(Some(Found { bytes, name })),
+                    Ok(Some(bytes)) => return Ok(Some(Found { bytes, guess, name })),
                     Ok(None) => {} // not there (404): try the next URL
-                    Err(e) => {
-                        if err.is_none() {
-                            err = Some(e);
-                        }
-                    }
+                    Err(e) => trouble(&mut err, e),
                 }
             }
         }
@@ -681,7 +729,7 @@ impl Session {
         }
     }
 
-    async fn download_image(&self, url: &str, depth: u32) -> Result<Option<Vec<u8>>, String> {
+    async fn download_image(&self, url: &str, depth: u32) -> Result<Option<Vec<u8>>, NetError> {
         let bytes = match self.net.get(url).await? {
             Some(b) => b,
             None => return Ok(None),
@@ -770,6 +818,43 @@ mod tests {
     }
 
     #[test]
+    fn names_from_github() {
+        let tree = |more: &str| format!(r#"{{"sha": "1", "tree": [{{"path": "Named_Boxarts/Contra (USA).png"}},
+            {{"path": "Named_Titles/Contra (USA).png"}}, {{"path": "README.md"}}]{more}}}"#);
+        let (names, whole) = parse_tree(&tree(r#", "truncated": false"#), Kind::Box).unwrap();
+        assert!(whole && names.len() == 1 && names.contains("Contra (USA)"));
+        // cut short: good for this scrape, not for the cache
+        let (names, whole) = parse_tree(&tree(r#", "truncated": true"#), Kind::Title).unwrap();
+        assert!(!whole && names.len() == 1);
+        assert!(parse_tree(&tree(""), Kind::Play).unwrap().1);
+        assert!(parse_tree(r#"{"message": "API rate limit exceeded"}"#, Kind::Box).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_page_is_no_dat() {
+        assert!(is_dat("clrmamepro (\n)\n\ngame (\n\tname \"Contra (USA)\"\n)\n"));
+        assert!(is_dat("machine (\n\tname \"Street Fighter II\"\n)\n"));
+        assert!(!is_dat("<html><body>Please sign in to the Wi-Fi</body></html>"));
+        // one that got into the cache is not used, and asked for again (this
+        // scrape is stopped, so nothing is sent)
+        let cache = std::env::temp_dir().join(format!("x7dat-{}", std::process::id()));
+        let dir = cache.join("libretro").join("dat");
+        std::fs::create_dir_all(&dir).unwrap();
+        let nes = system_source("nes").unwrap();
+        let file = dir.join(format!("{}.dat", nes.dat));
+        let stopped = || Arc::new(Net::with_cancel(Arc::new(true.into())).unwrap());
+        std::fs::write(&file, "<html><body>Please sign in to the Wi-Fi</body></html>").unwrap();
+        let s = Session::new(stopped(), cache.clone());
+        assert!(s.dat(&nes).await.is_none());
+        assert!(s.failed_at.lock().unwrap().contains_key(&format!("dat:{}", nes.dat)));
+        std::fs::write(&file, "game (\n\tname \"Contra (USA)\"\n\trom ( name \"Contra (USA).nes\" crc C50A8304 )\n)\n").unwrap();
+        let s = Session::new(stopped(), cache.clone());
+        assert_eq!(s.dat(&nes).await.unwrap().crc("C50A8304"), ["Contra (USA)"]);
+        assert!(s.failed_at.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
     fn thumbnail_urls() {
         let u = thumb_urls("Nintendo - Nintendo Entertainment System", Kind::Box, "Super Mario Bros. (World)");
         assert_eq!(u[0], "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%20Entertainment%20System/Named_Boxarts/Super%20Mario%20Bros.%20%28World%29.png");
@@ -800,6 +885,78 @@ mod tests {
         assert_eq!(sources("wswan")[0].dat, "Bandai - WonderSwan");
         assert_eq!(sources("amstradcpc")[0].dat, "Amstrad - CPC");
         assert!(sources("unknown").is_empty());
+    }
+
+    /// A Game Boy Advance file's game code is no proof: a hack has the one
+    /// of the game it was made from.
+    #[tokio::test]
+    async fn names_by_checksum_or_by_code() {
+        let cache = std::env::temp_dir().join(format!("x7code-{}", std::process::id()));
+        let dat = cache.join("libretro").join("dat");
+        std::fs::create_dir_all(&dat).unwrap();
+        let emerald = "Pokemon - Emerald Version (USA, Europe)";
+        std::fs::write(
+            dat.join("Nintendo - Game Boy Advance.dat"),
+            format!("game (\n\tname \"{emerald}\"\n\trom ( name \"{emerald}.gba\" crc 1F1C08FB serial \"BPEE\" )\n)\n"),
+        )
+        .unwrap();
+        // (nothing is sent: this scrape is stopped)
+        let net = Net::with_cancel(Arc::new(true.into())).unwrap();
+        let s = Session::new(Arc::new(net), cache.clone());
+        let mut rom = vec![0u8; 0xC0];
+        rom[0xAC..0xB0].copy_from_slice(b"BPEE");
+        let look = |file: &str, crc: Option<&'static str>| {
+            let path = cache.join(file);
+            std::fs::write(&path, &rom).unwrap();
+            let s = &s;
+            async move {
+                let id = s.identify("gba", &path, crc).await;
+                (id.names.join("|"), id.by_code.join("|"))
+            }
+        };
+        let (sure, code) = (|| (emerald.to_string(), String::new()), || (String::new(), emerald.to_string()));
+        assert_eq!(look("Pokemon Emerald Kaizo.gba", None).await, code());
+        assert_eq!(look("game.gba", None).await, code());
+        // the checksum, the DAT's own file name, or the code and the title
+        assert_eq!(look("emerald.gba", Some("1F1C08FB")).await.0, emerald);
+        assert_eq!(look("Pokemon - Emerald Version (USA, Europe).gba", None).await.0, emerald);
+        assert_eq!(look("Pokemon_Emerald_Version_(U).gba", None).await, sure());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// GitHub has the DATs, and may be out of reach where libretro's own
+    /// server with the lists of pictures is not.
+    #[tokio::test]
+    async fn without_a_list() {
+        let cache = std::env::temp_dir().join(format!("x7lists-{}", std::process::id()));
+        let game = cache.join("Contra (USA).nes");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(&game, "not a real rom").unwrap();
+        let g = Wanted { folder: "nes", path: &game, stem: "Contra (USA)", crc: None, known: &[], picked: false, prefs: &[] };
+        // (nothing is sent: this scrape is stopped, and every list fails)
+        let session = || {
+            let net = Net::with_cancel(Arc::new(true.into())).unwrap();
+            Session::new(Arc::new(net), cache.clone())
+        };
+        assert!(matches!(session().find(&g, Kind::Box).await, Err(NetError::Down(m)) if m.contains("lists")));
+        // the list of the pictures is there and does not have the game: that
+        // was asked, whatever the DAT may have known
+        let s = session();
+        let names = Arc::new(HashSet::from(["1942 (Japan, USA)".to_string()]));
+        for src in sources("nes") {
+            let cell = Arc::new(OnceCell::new_with(Some(Some(names.clone()))));
+            s.indexes.lock().unwrap().insert((src.thumbs.to_string(), Kind::Box), cell);
+        }
+        assert!(matches!(s.find(&g, Kind::Box).await, Err(NetError::Refused(m)) if m.contains("lists")));
+        // it has it, and the picture does not come
+        let s2 = session();
+        let names = Arc::new(HashSet::from(["Contra (USA)".to_string()]));
+        for src in sources("nes") {
+            let cell = Arc::new(OnceCell::new_with(Some(Some(names.clone()))));
+            s2.indexes.lock().unwrap().insert((src.thumbs.to_string(), Kind::Box), cell);
+        }
+        assert!(matches!(s2.find(&g, Kind::Box).await, Err(NetError::Stopped)));
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     /// Live smoke check, run with:
