@@ -280,6 +280,10 @@ impl Answers {
         match e {
             NetError::Stopped => {}
             NetError::Refused(why) => self.bad(why),
+            // (whether somebody answers is as open as before)
+            NetError::NoList(why) => {
+                self.trouble.get_or_insert(why);
+            }
             // (it may say so of every picture)
             NetError::Denied(why) => {
                 self.bad(why);
@@ -2616,5 +2620,12 @@ mod tests {
         a.no_picture("libretro", NetError::Down("gone".into()));
         a.no_picture("thegamesdb", NetError::Down("gone".into()));
         assert!(a.silent && a.missed == Some("libretro") && a.trouble.as_deref() == Some("no answer"));
+        // libretro's list is on this computer, and the one it needs from
+        // GitHub is not to be had: that is nobody's answer
+        a.no_picture("libretro", NetError::NoList("lists".into()));
+        assert!(a.silent);
+        let mut c = Answers::default();
+        c.no_picture("libretro", NetError::NoList("lists".into()));
+        assert!(!c.silent && c.missed.is_none() && c.trouble.as_deref() == Some("lists"));
     }
 }

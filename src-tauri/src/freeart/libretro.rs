@@ -682,7 +682,7 @@ impl Session {
         // the first that says a picture was not to be had goes before the
         // one that says a list is missing
         let trouble = |err: &mut Option<NetError>, e: NetError| {
-            if matches!(err, None | Some(NetError::Refused(_))) {
+            if matches!(err, None | Some(NetError::Refused(_) | NetError::NoList(_))) {
                 *err = Some(e);
             }
         };
@@ -692,9 +692,9 @@ impl Session {
             if self.list_failed(src.thumbs, kind, &src) {
                 let why = "libretro's lists couldn't be downloaded".to_string();
                 // Without the DAT most games are still found by their names:
-                // it was asked. (Some providers block GitHub, which has the
-                // DATs, for good.)
-                let e = if available.is_some() { NetError::Refused(why) } else { NetError::Down(why) };
+                // libretro did not miss it. (Some providers block GitHub,
+                // which has the DATs, for good.)
+                let e = if available.is_some() { NetError::NoList(why) } else { NetError::Down(why) };
                 trouble(&mut err, e);
             }
             let avail = available.as_ref().map(|a| a.as_ref());
@@ -939,15 +939,15 @@ mod tests {
             Session::new(Arc::new(net), cache.clone())
         };
         assert!(matches!(session().find(&g, Kind::Box).await, Err(NetError::Down(m)) if m.contains("lists")));
-        // the list of the pictures is there and does not have the game: that
-        // was asked, whatever the DAT may have known
+        // the list of the pictures is there and does not have the game,
+        // whatever the DAT may have known
         let s = session();
         let names = Arc::new(HashSet::from(["1942 (Japan, USA)".to_string()]));
         for src in sources("nes") {
             let cell = Arc::new(OnceCell::new_with(Some(Some(names.clone()))));
             s.indexes.lock().unwrap().insert((src.thumbs.to_string(), Kind::Box), cell);
         }
-        assert!(matches!(s.find(&g, Kind::Box).await, Err(NetError::Refused(m)) if m.contains("lists")));
+        assert!(matches!(s.find(&g, Kind::Box).await, Err(NetError::NoList(m)) if m.contains("lists")));
         // it has it, and the picture does not come
         let s2 = session();
         let names = Arc::new(HashSet::from(["Contra (USA)".to_string()]));

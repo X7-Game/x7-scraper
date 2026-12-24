@@ -44,13 +44,16 @@ pub enum NetError {
     /// It does not give the file (401, 403), or sent a web page in its
     /// place. That may be so with all of its files: it was not really asked.
     Denied(String),
+    /// One of the source's lists could not be had, and the others do not have
+    /// the game: nobody was asked about it, and nobody answered.
+    NoList(String),
 }
 
 impl std::fmt::Display for NetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NetError::Stopped => write!(f, "stopped"),
-            NetError::Down(m) | NetError::Refused(m) | NetError::Denied(m) => write!(f, "{m}"),
+            NetError::Down(m) | NetError::Refused(m) | NetError::Denied(m) | NetError::NoList(m) => write!(f, "{m}"),
         }
     }
 }
