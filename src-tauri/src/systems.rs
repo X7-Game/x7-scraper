@@ -8,10 +8,10 @@
 //! The Ports system (roms/ports) is not here: each port of the TreeFrogUI
 //! collection brings its own boxart.png, which the console shows as it is.
 //!
-//! After the systems of X7 Game's systems.txt come the ones its next update
-//! is to add (X7 Game's docs/NEW-SYSTEMS-HANDOFF.md, groups A to C), whose
-//! models are made already: a card can have their games before the console
-//! lists them. Nintendo DS and PSP (group D) are not planned, so not here.
+//! After the systems of X7 Game's systems.txt come four it has a model for,
+//! but no emulator that runs on the console (X7 Game's
+//! docs/NEW-SYSTEMS-HANDOFF.md): a card can have their games all the same.
+//! Nintendo DS and PSP are not planned, so not here.
 //!
 //! The label aspect of each system comes from the `# image_aspect` line of
 //! its media model (models/media/<model>.obj, copied from X7 Game's
@@ -86,12 +86,12 @@ macro_rules! sys {
     };
 }
 
-/// How many of [SYSTEMS] X7 Game's systems.txt lists today: the console
-/// does not show the games of the ones after them yet.
-pub const LISTED: usize = 38;
+/// How many of [SYSTEMS] X7 Game's systems.txt lists (v0.5.0-rc3): the
+/// console does not show the games of the ones after them.
+pub const LISTED: usize = 58;
 
 /// In the order of X7 Game's systems.txt (the order of the Home page), then
-/// the systems to come, in the order its handoff proposes.
+/// the systems it has a model for, but no emulator that runs on the console.
 pub static SYSTEMS: &[System] = &[
     sys!("nes", "Nintendo NES / Famicom", "nes", &[3]),
     sys!("fds", "Famicom Disk System", "fds", &[106]),
@@ -101,6 +101,8 @@ pub static SYSTEMS: &[System] = &[
     sys!("gba", "Game Boy Advance", "gba", &[12]),
     sys!("pokemini", "Pokémon mini", "pokemini", &[211]),
     sys!("virtualboy", "Virtual Boy", "virtualboy", &[11]),
+    // the medium is the LCD panel with its printed scene
+    sys!("gw", "Game & Watch", &[52], Face::Screen),
     sys!("mastersystem", "Sega Master System", "mastersystem", &[2]),
     sys!("megadrive", "Sega Mega Drive / Genesis", "megadrive", &[1]),
     sys!("gamegear", "Sega Game Gear", "gamegear", &[21]),
@@ -110,10 +112,12 @@ pub static SYSTEMS: &[System] = &[
     sys!("pico", "Sega Pico", "pico", &[250]),
     sys!("pcengine", "PC Engine / TurboGrafx-16", "pcengine", &[31]),
     sys!("pcenginecd", "PC Engine CD / TurboGrafx-CD", "pcenginecd", &[114]),
+    sys!("supergrafx", "PC Engine SuperGrafx", &[105], Face::Label),
     sys!("ngp", "Neo Geo Pocket", "ngp", &[25]),
     sys!("ngpc", "Neo Geo Pocket Color", "ngpc", &[82]),
     sys!("wswan", "WonderSwan", "wswan", &[45]),
     sys!("wswanc", "WonderSwan Color", "wswanc", &[46]),
+    sys!("supervision", "Watara Supervision", &[207], Face::Label),
     sys!("atari2600", "Atari 2600", "atari2600", &[26]),
     sys!("atari5200", "Atari 5200", "atari5200", &[40]),
     sys!("atari7800", "Atari 7800", "atari7800", &[41]),
@@ -122,51 +126,47 @@ pub static SYSTEMS: &[System] = &[
     sys!("intellivision", "Intellivision", "intellivision", &[115]),
     sys!("vectrex", "Vectrex", "vectrex", &[102]),
     sys!("o2em", "Odyssey² / Videopac", "o2em", &[104]),
+    sys!("channelf", "Fairchild Channel F", &[80], Face::Label),
     sys!("msx1", "MSX", &[113], Face::Computer),
     sys!("msx2", "MSX2", &[116, 113], Face::Computer),
     sys!("zxspectrum", "ZX Spectrum", &[76], Face::Computer),
+    sys!("zx81", "Sinclair ZX81", &[77], Face::Computer),
     sys!("amstradcpc", "Amstrad CPC", &[65], Face::Computer),
-    sys!("pico8", "PICO-8", &[234], Face::Own),
-    sys!("psx", "PlayStation", "psx", &[57]),
-    // Neo Geo cartridges: the AES label and box, the title screen last
-    sys!("neogeo", "Neo Geo", "neogeo", &[142, 75], true, Face::Label),
-    // the "Arcade" system: roms/mame on the MAME cabinet (model arcade);
-    // the FB Alpha 2012 cores run the sets they know
-    sys!("mame", "Arcade", "arcade", &[75], true, Face::Board),
-    sys!("fbneo", "FB Alpha (CPS-1, CPS-2, Neo Geo)", "fbneo", &[75, 142], true, Face::Board),
-    // ---- to come (not in systems.txt yet) ----
-    sys!("supergrafx", "PC Engine SuperGrafx", &[105], Face::Label),
-    sys!("pcfx", "PC-FX", &[72], Face::Label),
-    sys!("channelf", "Fairchild Channel F", &[80], Face::Label),
-    sys!("supervision", "Watara Supervision", &[207], Face::Label),
-    // the medium is the LCD panel with its printed scene
-    sys!("gw", "Game & Watch", &[52], Face::Screen),
-    sys!("arduboy", "Arduboy", &[263], Face::Screen),
-    // the medium is the PocketStation, the picture is on its LCD.
-    // ScreenScraper does not have it
-    sys!("pocketstation", "PocketStation", &[], Face::Screen),
     sys!("c64", "Commodore 64", &[66], Face::Computer),
     sys!("vic20", "Commodore VIC-20", &[73], Face::Computer),
     sys!("amiga600", "Amiga", &[64, 111], Face::Computer),
     sys!("atari800", "Atari 800", &[43], Face::Computer),
     sys!("atarist", "Atari ST", &[42], Face::Computer),
-    sys!("zx81", "ZX81", &[77], Face::Computer),
-    sys!("thomson", "Thomson MO/TO", &[141], Face::Computer),
     sys!("pc88", "NEC PC-8800", &[221], Face::Computer),
     sys!("x1", "Sharp X1", &[220], Face::Computer),
-    sys!("dos", "DOS / PC", &[135], Face::Computer),
-    sys!("j2me", "Java ME", &[302], Face::Screen),
+    sys!("dos", "DOS", &[135], Face::Computer),
     sys!("scummvm", "ScummVM", &[123], Face::Computer),
-    // the same board as the arcade cabinets'
-    sys!("openbor", "OpenBOR", &[214], Face::Board),
+    sys!("pico8", "PICO-8", &[234], Face::Own),
     sys!("tic80", "TIC-80", &[222], Face::Screen),
     sys!("lowresnx", "LowRes NX", &[244], Face::Screen),
+    sys!("arduboy", "Arduboy", &[263], Face::Screen),
     // a cassette, as the COSMAC VIP loaded its programs from. No source
     // has pictures of this system's games or of VaporSpec's (libretro has
     // a DAT for CHIP-8 and no thumbnails): a picture of the user's own is
     // the sticker
     sys!("chip8", "CHIP-8", &[], Face::Screen),
     sys!("vaporspec", "VaporSpec", &[], Face::Screen),
+    sys!("psx", "PlayStation", "psx", &[57]),
+    // the medium is the PocketStation, the picture is on its LCD.
+    // ScreenScraper does not have it
+    sys!("pocketstation", "PocketStation", &[], Face::Screen),
+    // Neo Geo cartridges: the AES label and box, the title screen last
+    sys!("neogeo", "Neo Geo", "neogeo", &[142, 75], true, Face::Label),
+    // the "Arcade" system: roms/mame on the MAME cabinet (model arcade);
+    // the FB Alpha 2012 cores run the sets they know
+    sys!("mame", "Arcade", "arcade", &[75], true, Face::Board),
+    sys!("fbneo", "FB Alpha (CPS-1, CPS-2, Neo Geo)", "fbneo", &[75, 142], true, Face::Board),
+    // ---- not on the console: X7 Game has no emulator for them ----
+    sys!("pcfx", "PC-FX", &[72], Face::Label),
+    sys!("thomson", "Thomson MO/TO", &[141], Face::Computer),
+    sys!("j2me", "Java ME", &[302], Face::Screen),
+    // the same board as the arcade cabinets'
+    sys!("openbor", "OpenBOR", &[214], Face::Board),
 ];
 
 pub fn by_folder(folder: &str) -> Option<&'static System> {
@@ -223,30 +223,25 @@ mod tests {
         assert!(same("zx81", "zxspectrum") && same("chip8", "zx81") && same("openbor", "mame"));
     }
 
-    /// the folders of X7 Game's systems.txt, in its order (x7game commit
-    /// 0f9ca32, with pico8): a system the console lists must be here
+    /// the folders of X7 Game's systems.txt, in its order (v0.5.0-rc3): a
+    /// system the console lists must be here
     #[test]
     fn the_consoles_systems() {
         let folders: Vec<&str> = SYSTEMS.iter().map(|s| s.folder).collect();
         assert_eq!(
             folders[..LISTED],
             [
-                "nes", "fds", "snes", "gb", "gbc", "gba", "pokemini", "virtualboy", "mastersystem",
+                "nes", "fds", "snes", "gb", "gbc", "gba", "pokemini", "virtualboy", "gw", "mastersystem",
                 "megadrive", "gamegear", "sg1000", "segacd", "sega32x", "pico", "pcengine", "pcenginecd",
-                "ngp", "ngpc", "wswan", "wswanc", "atari2600", "atari5200", "atari7800", "lynx",
-                "colecovision", "intellivision", "vectrex", "o2em", "msx1", "msx2", "zxspectrum",
-                "amstradcpc", "pico8", "psx", "neogeo", "mame", "fbneo",
+                "supergrafx", "ngp", "ngpc", "wswan", "wswanc", "supervision", "atari2600", "atari5200",
+                "atari7800", "lynx", "colecovision", "intellivision", "vectrex", "o2em", "channelf", "msx1",
+                "msx2", "zxspectrum", "zx81", "amstradcpc", "c64", "vic20", "amiga600", "atari800",
+                "atarist", "pc88", "x1", "dos", "scummvm", "pico8", "tic80", "lowresnx", "arduboy", "chip8",
+                "vaporspec", "psx", "pocketstation", "neogeo", "mame", "fbneo",
             ]
         );
-        // the ones to come: the lines of the handoff's section 7, in its order
-        assert_eq!(
-            folders[LISTED..],
-            [
-                "supergrafx", "pcfx", "channelf", "supervision", "gw", "arduboy", "pocketstation", "c64",
-                "vic20", "amiga600", "atari800", "atarist", "zx81", "thomson", "pc88", "x1", "dos", "j2me",
-                "scummvm", "openbor", "tic80", "lowresnx", "chip8", "vaporspec",
-            ]
-        );
+        // no emulator for these on the console
+        assert_eq!(folders[LISTED..], ["pcfx", "thomson", "j2me", "openbor"]);
         // the console never scans roms/arcade: "arcade" is mame's model
         assert!(by_folder("arcade").is_none());
         assert_eq!(by_folder("mame").unwrap().model, "arcade");
@@ -262,13 +257,16 @@ mod tests {
             let board = s.face == Face::Board;
             assert_eq!(board, ["mame", "fbneo", "openbor"].contains(&s.folder), "{}", s.folder);
             assert!(!board || s.screen());
-            // the ones the console lists: consoles, arcade boards, PICO-8 and
-            // four home computers
-            if SYSTEMS.iter().position(|x| x.folder == s.folder).unwrap() < LISTED && s.folder != "pico8" {
-                let computer = ["msx1", "msx2", "zxspectrum", "amstradcpc"].contains(&s.folder);
-                assert_eq!(s.face == Face::Computer, computer, "{}", s.folder);
-                assert!(computer || matches!(s.face, Face::Label | Face::Board), "{}", s.folder);
-            }
+            // the home computers, and the systems whose medium shows a screen
+            let computer = [
+                "msx1", "msx2", "zxspectrum", "zx81", "amstradcpc", "c64", "vic20", "amiga600", "atari800",
+                "atarist", "pc88", "x1", "dos", "scummvm", "thomson",
+            ];
+            assert_eq!(s.face == Face::Computer, computer.contains(&s.folder), "{}", s.folder);
+            let screen = [
+                "gw", "tic80", "lowresnx", "arduboy", "chip8", "vaporspec", "pocketstation", "j2me",
+            ];
+            assert_eq!(s.face == Face::Screen, screen.contains(&s.folder), "{}", s.folder);
         }
         assert_eq!(by_folder("pico8").unwrap().face, Face::Own);
     }

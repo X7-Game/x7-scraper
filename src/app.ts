@@ -2621,7 +2621,7 @@ export class App {
         if (p.home && s) {
           title = s.name;
           info.push(`${num(s.games)} game${s.games === 1 ? "" : "s"}, ${num(s.labels)} with stickers`);
-          if (!s.listed) info.push("Not on the console yet: X7 Game's next update adds it");
+          if (!s.listed) info.push("Not on the console: X7 Game has no emulator for it");
         } else if (g) {
           title = g.name;
           info.push(`System: ${this.systems.find((x) => x.folder === this.gamesFolder)?.name ?? this.gamesFolder}`);

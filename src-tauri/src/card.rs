@@ -45,9 +45,8 @@ pub struct SystemView {
     /// the games without names and details because ScreenScraper could not
     /// be asked about them (notes.rs)
     pub no_details: usize,
-    /// X7 Game lists the system today (the others come with its next
-    /// update: their games are on the card, the console does not show them
-    /// yet)
+    /// X7 Game lists the system (for the others it has no emulator: their
+    /// games are on the card, and the console does not show them)
     pub listed: bool,
 }
 

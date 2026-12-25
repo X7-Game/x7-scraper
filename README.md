@@ -235,59 +235,57 @@ page says so, and a game's options can show only those.
 
 ### Systems
 
-The systems of X7 Game's `systems.txt`, in the console's order:
+The systems of X7 Game's `systems.txt` (v0.5.0-rc3), in the console's order:
 
 | Folder | System | | Folder | System |
 |---|---|---|---|---|
-| `nes` | Nintendo NES / Famicom | | `atari2600` | Atari 2600 |
-| `fds` | Famicom Disk System | | `atari5200` | Atari 5200 |
-| `snes` | Super Nintendo / Super Famicom | | `atari7800` | Atari 7800 |
-| `gb` | Game Boy | | `lynx` | Atari Lynx |
-| `gbc` | Game Boy Color | | `colecovision` | ColecoVision |
-| `gba` | Game Boy Advance | | `intellivision` | Intellivision |
-| `pokemini` | Pokémon mini | | `vectrex` | Vectrex |
-| `virtualboy` | Virtual Boy | | `o2em` | Odyssey² / Videopac |
-| `mastersystem` | Sega Master System | | `msx1` | MSX |
-| `megadrive` | Sega Mega Drive / Genesis | | `msx2` | MSX2 |
-| `gamegear` | Sega Game Gear | | `zxspectrum` | ZX Spectrum |
-| `sg1000` | Sega SG-1000 | | `amstradcpc` | Amstrad CPC |
-| `segacd` | Sega CD / Mega CD | | `pico8` | PICO-8 |
-| `sega32x` | Sega 32X | | `psx` | PlayStation |
-| `pico` | Sega Pico | | `neogeo` | Neo Geo |
-| `pcengine` | PC Engine / TurboGrafx-16 | | `mame` | Arcade |
-| `pcenginecd` | PC Engine CD / TurboGrafx-CD | | `fbneo` | FB Alpha (CPS-1, CPS-2, Neo Geo) |
-| `wswan`, `wswanc` | WonderSwan, WonderSwan Color | | `ngp`, `ngpc` | Neo Geo Pocket, Pocket Color |
+| `nes` | Nintendo NES / Famicom | | `intellivision` | Intellivision |
+| `fds` | Famicom Disk System | | `vectrex` | Vectrex |
+| `snes` | Super Nintendo / Super Famicom | | `o2em` | Odyssey² / Videopac |
+| `gb` | Game Boy | | `channelf` | Fairchild Channel F |
+| `gbc` | Game Boy Color | | `msx1` | MSX |
+| `gba` | Game Boy Advance | | `msx2` | MSX2 |
+| `pokemini` | Pokémon mini | | `zxspectrum` | ZX Spectrum |
+| `virtualboy` | Virtual Boy | | `zx81` | Sinclair ZX81 |
+| `gw` | Game & Watch | | `amstradcpc` | Amstrad CPC |
+| `mastersystem` | Sega Master System | | `c64` | Commodore 64 |
+| `megadrive` | Sega Mega Drive / Genesis | | `vic20` | Commodore VIC-20 |
+| `gamegear` | Sega Game Gear | | `amiga600` | Amiga |
+| `sg1000` | Sega SG-1000 | | `atari800` | Atari 800 |
+| `segacd` | Sega CD / Mega CD | | `atarist` | Atari ST |
+| `sega32x` | Sega 32X | | `pc88` | NEC PC-8800 |
+| `pico` | Sega Pico | | `x1` | Sharp X1 |
+| `pcengine` | PC Engine / TurboGrafx-16 | | `dos` | DOS |
+| `pcenginecd` | PC Engine CD / TurboGrafx-CD | | `scummvm` | ScummVM |
+| `supergrafx` | PC Engine SuperGrafx | | `pico8` | PICO-8 |
+| `ngp` | Neo Geo Pocket | | `tic80` | TIC-80 |
+| `ngpc` | Neo Geo Pocket Color | | `lowresnx` | LowRes NX |
+| `wswan` | WonderSwan | | `arduboy` | Arduboy |
+| `wswanc` | WonderSwan Color | | `chip8` | CHIP-8 |
+| `supervision` | Watara Supervision | | `vaporspec` | VaporSpec |
+| `atari2600` | Atari 2600 | | `psx` | PlayStation |
+| `atari5200` | Atari 5200 | | `pocketstation` | PocketStation |
+| `atari7800` | Atari 7800 | | `neogeo` | Neo Geo |
+| `lynx` | Atari Lynx | | `mame` | Arcade |
+| `colecovision` | ColecoVision | | `fbneo` | FB Alpha (CPS-1, CPS-2, Neo Geo) |
 
-The app is also ready for the systems X7 Game is getting next. They come
-after the others in the carousel, marked *not on the console yet*: you can
-scrape them now, and the console shows the stickers once it lists the system.
+On these the sticker is not only a cartridge's or a disc's label:
 
-| Folder | System | The sticker is |
-|---|---|---|
-| `supergrafx` | PC Engine SuperGrafx | the HuCard's label, or the box front |
-| `pcfx` | PC-FX | the disc's label, or the box front |
-| `channelf` | Fairchild Channel F | the cartridge's label, or the box front |
-| `supervision` | Watara Supervision | the cartridge's label, or the box front |
-| `gw` | Game & Watch | the game's screen |
-| `arduboy` | Arduboy | the game's screen |
-| `pocketstation` | PocketStation | the game's screen (from LaunchBox: ScreenScraper does not have the system) |
-| `c64` | Commodore 64 | the cartridge's label, the box front, or the title screen |
-| `vic20` | Commodore VIC-20 | the cartridge's label, the box front, or the title screen |
-| `amiga600` | Amiga | the disk's label, the box front, or the title screen |
-| `atari800` | Atari 800 | the cartridge's label, the box front, or the title screen |
-| `atarist` | Atari ST | the disk's label, the box front, or the title screen |
-| `zx81` | ZX81 | the cassette's label, the box front, or the title screen |
-| `thomson` | Thomson MO/TO | the cartridge's label, the box front, or the title screen |
-| `pc88` | NEC PC-8800 | the disk's label, the box front, or the title screen |
-| `x1` | Sharp X1 | the disk's label, the box front, or the title screen |
-| `dos` | DOS / PC | the disk's label, the box front, or the title screen |
-| `j2me` | Java ME | the game's screen |
-| `scummvm` | ScummVM | the CD's label, the box front, or the title screen |
-| `openbor` | OpenBOR | the title screen, on an arcade board |
-| `tic80` | TIC-80 | the game's screen |
-| `lowresnx` | LowRes NX | the game's screen |
-| `chip8` | CHIP-8 | a picture of your own (*Use your own picture…*): no source has pictures of its games |
-| `vaporspec` | VaporSpec | a picture of your own: no source has pictures of its games |
+| Folder | The sticker is |
+|---|---|
+| `gw`, `tic80`, `lowresnx`, `arduboy` | the game's screen |
+| `zxspectrum`, `zx81`, `amstradcpc` | the cassette's label, the box front, or the title screen |
+| `msx1`, `msx2`, `c64`, `vic20`, `atari800` | the cartridge's label, the box front, or the title screen |
+| `amiga600`, `atarist`, `pc88`, `x1`, `dos` | the disk's label, the box front, or the title screen |
+| `scummvm` | the CD's label, the box front, or the title screen |
+| `chip8` | a picture of your own (*Use your own picture…*): no source has pictures of its games |
+| `vaporspec` | a picture of your own: no source has pictures of its games |
+| `pocketstation` | the game's screen (from LaunchBox: ScreenScraper does not have the system) |
+
+The app also knows four systems that X7 Game has no emulator for: PC-FX
+(`pcfx`), Thomson MO/TO (`thomson`), Java ME (`j2me`) and OpenBOR (`openbor`).
+You can scrape them, but the console does not show their games. In the
+carousel they come last, marked *not on the console*.
 
 The console's *Ports* (`roms/ports`) bring their own box art, which the console
 shows as it is, so the app leaves them alone.
