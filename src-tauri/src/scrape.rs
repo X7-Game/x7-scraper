@@ -1814,9 +1814,8 @@ fn tasks(card: &Path, req: &ScrapeRequest, notes: &Notes) -> Listed {
     let mut out = Listed::default();
     let mut n = 0;
     // going on: at that game, or where it was
-    let place = |folder: &str| systems::SYSTEMS.iter().position(|s| s.folder == folder);
-    let from = req.from.as_ref().and_then(|f| Some((place(&f.folder)?, f.key.as_str())));
-    for (i, sys) in systems::SYSTEMS.iter().enumerate() {
+    let from = req.from.as_ref().and_then(|f| Some((systems::turn(&f.folder)?, f.key.as_str())));
+    for (i, sys) in systems::scraped().enumerate() {
         let wanted = req.folders.is_empty() || req.folders.iter().any(|f| f == sys.folder);
         let dir = card.join("roms").join(sys.folder);
         if !wanted || from.is_some_and(|(at, _)| i < at) || !dir.is_dir() {
@@ -2316,6 +2315,11 @@ mod tests {
         assert_eq!(rest(at("vaporspec", "a")).len(), 0);
         // no such system any more: all of them
         assert_eq!(rest(at("gone", "a")).len(), 4);
+        // stopped by 0.6.0, whose list had Game & Watch near its end
+        fs::create_dir_all(roms.join("gw")).unwrap();
+        fs::write(roms.join("gw/Ball.mgw"), b"x").unwrap();
+        assert_eq!(rest(at("pico8", "Jelpi (demo).p8")), ["pico8/Jelpi (demo).p8", "gw/Ball.mgw"]);
+        fs::remove_dir_all(roms.join("gw")).unwrap();
         // the systems in the card's order, each once
         let two = vec!["pico8".to_string(), "nes".to_string(), "nes".to_string()];
         assert_eq!(keys(&listed(&ScrapeRequest { folders: two, ..every() }).0), keys(&list));

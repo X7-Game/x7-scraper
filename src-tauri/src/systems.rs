@@ -169,6 +169,31 @@ pub static SYSTEMS: &[System] = &[
     sys!("openbor", "OpenBOR", &[214], Face::Board),
 ];
 
+/// The order in which a scrape goes through the systems. Where one was
+/// stopped ([crate::notes::Place]) is a place in it, and the card may have
+/// that from an older version: this is the order of 0.4.0 to 0.6.0. So it
+/// stays, whatever becomes of the console's. A new system goes to the end.
+#[rustfmt::skip]
+static SCRAPE_ORDER: &[&str] = &[
+    "nes", "fds", "snes", "gb", "gbc", "gba", "pokemini", "virtualboy", "mastersystem", "megadrive",
+    "gamegear", "sg1000", "segacd", "sega32x", "pico", "pcengine", "pcenginecd", "ngp", "ngpc",
+    "wswan", "wswanc", "atari2600", "atari5200", "atari7800", "lynx", "colecovision",
+    "intellivision", "vectrex", "o2em", "msx1", "msx2", "zxspectrum", "amstradcpc", "pico8", "psx",
+    "neogeo", "mame", "fbneo", "supergrafx", "pcfx", "channelf", "supervision", "gw", "arduboy",
+    "pocketstation", "c64", "vic20", "amiga600", "atari800", "atarist", "zx81", "thomson", "pc88",
+    "x1", "dos", "j2me", "scummvm", "openbor", "tic80", "lowresnx", "chip8", "vaporspec",
+];
+
+/// The systems in the order of a scrape.
+pub fn scraped() -> impl Iterator<Item = &'static System> {
+    SCRAPE_ORDER.iter().filter_map(|f| by_folder(f))
+}
+
+/// When a scrape comes to this system: its place in [scraped].
+pub fn turn(folder: &str) -> Option<usize> {
+    scraped().position(|s| s.folder == folder)
+}
+
 pub fn by_folder(folder: &str) -> Option<&'static System> {
     SYSTEMS.iter().find(|s| s.folder == folder)
 }
@@ -269,5 +294,15 @@ mod tests {
             assert_eq!(s.face == Face::Screen, screen.contains(&s.folder), "{}", s.folder);
         }
         assert_eq!(by_folder("pico8").unwrap().face, Face::Own);
+    }
+
+    /// a system that is not in the order of a scrape would never get stickers
+    #[test]
+    fn a_scrape_comes_to_each_once() {
+        let mut order = SCRAPE_ORDER.to_vec();
+        let mut folders: Vec<&str> = SYSTEMS.iter().map(|s| s.folder).collect();
+        order.sort_unstable();
+        folders.sort_unstable();
+        assert_eq!(order, folders);
     }
 }

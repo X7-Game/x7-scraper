@@ -114,7 +114,7 @@ impl Notes {
     /// Where the scrape of these systems (none: the whole card) stopped.
     pub fn set_place(&mut self, place: Place) {
         // the scrape of the whole card has gone past where these stopped
-        let at = |p: &Place| systems::SYSTEMS.iter().position(|s| s.folder == p.from.folder);
+        let at = |p: &Place| systems::turn(&p.from.folder);
         let past = |p: &Place| {
             let key = || by_file(&p.from.key, &place.from.key);
             place.folders.is_empty() && at(p).cmp(&at(&place)).then_with(key).is_le()
@@ -214,5 +214,12 @@ mod tests {
         assert_eq!(n.places, [place(&[], "nes", "C", 95), place(&["gb"], "gb", "x", 7)]);
         n.finished(&all);
         assert!(n.places.is_empty());
+        // the console shows Game & Watch first, a scrape comes to it later:
+        // the whole card's has not been there
+        n.set_place(place(&["gw"], "gw", "a", 5));
+        n.set_place(place(&[], "mastersystem", "b", 50));
+        assert_eq!(n.places.len(), 2);
+        n.set_place(place(&[], "gw", "b", 4));
+        assert_eq!(n.places, [place(&[], "gw", "b", 4)]);
     }
 }
