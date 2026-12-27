@@ -127,7 +127,7 @@ pub fn p8_png(name: &str) -> bool {
 
 /// hidden(); md: what the folder lists that others hide (md_roms())
 pub fn hidden(name: &str, md: Roms) -> bool {
-    if name.starts_with('.') {
+    if name.starts_with('.') || name.get(..9).is_some_and(|n| n.eq_ignore_ascii_case("gamelist.")) {
         return true;
     }
     let Some(x) = ext(name) else { return false };
@@ -722,7 +722,8 @@ mod tests {
         use Roms::*;
         assert!(hidden("save.srm", Plain));
         assert!(hidden("x.state12", Plain));
-        assert!(hidden("gamelist.xml", Plain));
+        assert!(hidden("gamelist.xml", Plain) && hidden("gamelist.xml.bak", Plain) && hidden("Gamelist.old", Plain));
+        assert!(!hidden("gamelist", Plain) && !hidden("gamelis\u{e9}.zip", Plain));
         assert!(hidden(".DS_Store", Plain));
         assert!(!hidden("game.zip", Plain));
         assert!(!hidden("game.statex", Plain));
