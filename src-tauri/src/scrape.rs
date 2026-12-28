@@ -124,6 +124,8 @@ pub struct Finished {
     pub details: usize,
     /// left without names and details: ScreenScraper could not be asked
     pub no_details: usize,
+    /// games that got new cheat files (cheats/<system>/<game>.cht)
+    pub cheats: usize,
     /// the games that are their own picture (PICO-8 carts): no sticker made
     pub own: usize,
     pub skipped: usize,
@@ -924,7 +926,7 @@ fn search_name(g: &Game) -> String {
 
 /// the game's name to match the free sources' pictures by title: its file
 /// (or sub-folder) name without the extension
-fn file_stem(g: &Game) -> String {
+pub(crate) fn file_stem(g: &Game) -> String {
     let name = scan::last_part(&g.key);
     let end = if g.sub_folder {
         scan::folder_ext(name)
@@ -1937,6 +1939,42 @@ pub async fn run(
     if trouble.is_some() {
         return give_up(fin, trouble);
     }
+    let free = match FreeArt::new(&cache, &settings.sources, cancel.clone()) {
+        Ok(f) => f,
+        Err(e) => return give_up(fin, Some(e)),
+    };
+    let only_ss = free.is_empty() || req.details_only;
+    let on: Vec<&'static str> = freeart::SOURCES
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| settings.sources.iter().any(|s| s == id))
+        .filter(|id| if *id == "ss" { client.is_some() } else { !req.details_only })
+        .collect();
+    // (a download tells of every piece that comes in: said when it reads
+    // differently)
+    let last = Mutex::new(String::new());
+    let say = |m: String| {
+        let mut last = last.lock().unwrap();
+        if *last != m {
+            let _ = app.emit("scrape-status", serde_json::json!({ "message": m }));
+            *last = m;
+        }
+    };
+    // the cheats: libretro-database's files into the card's cheats/<system>/,
+    // named after the game files. They need no picture source and are copied
+    // even when every sticker is there already.
+    if settings.cheats && !req.details_only {
+        let limit = settings.hash_limit_mb.saturating_mul(1 << 20);
+        match freeart::cheats::copy(&free, &cache, &card, &req, limit, &say, &cancel).await {
+            Ok(a) => {
+                fin.cheats = a.games;
+                fin.warnings.extend(a.warnings);
+            }
+            Err(_) if cancel.load(Ordering::SeqCst) => return give_up(fin, None),
+            Err(why) => fin.warnings.push(why),
+        }
+        say(String::new());
+    }
     if total == 0 {
         fin.message = Some(match () {
             _ if req.details_only => "No names and details are missing".into(),
@@ -1955,30 +1993,9 @@ pub async fn run(
         .await;
         return finish(&app, fin);
     }
-    let free = match FreeArt::new(&cache, &settings.sources, cancel.clone()) {
-        Ok(f) => f,
-        Err(e) => return give_up(fin, Some(e)),
-    };
-    let only_ss = free.is_empty() || req.details_only;
-    let on: Vec<&'static str> = freeart::SOURCES
-        .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| settings.sources.iter().any(|s| s == id))
-        .filter(|id| if *id == "ss" { client.is_some() } else { !req.details_only })
-        .collect();
     if on.is_empty() {
         return give_up(fin, Some(ALL_OFF.into()));
     }
-    // (a download tells of every piece that comes in: said when it reads
-    // differently)
-    let last = Mutex::new(String::new());
-    let say = |m: String| {
-        let mut last = last.lock().unwrap();
-        if *last != m {
-            let _ = app.emit("scrape-status", serde_json::json!({ "message": m }));
-            *last = m;
-        }
-    };
 
     let mut at_once = 1;
     let mut refused = None;

@@ -27,6 +27,8 @@ pub struct Settings {
     pub replace_names: bool,
     /// write the details besides the names
     pub metadata: bool,
+    /// copy the games' cheat files from libretro-database into cheats/
+    pub cheats: bool,
     /// files bigger than this (MiB) are sent by name and size only
     pub hash_limit_mb: u64,
     /// 0: as many as ScreenScraper allows the account
@@ -67,6 +69,7 @@ impl Default for Settings {
             sticker: "label-box".into(),
             replace_names: false,
             metadata: true,
+            cheats: true,
             hash_limit_mb: 128,
             threads: 0,
             ui_scale: 100,
@@ -89,6 +92,7 @@ pub struct SettingsView {
     pub sticker: String,
     pub replace_names: bool,
     pub metadata: bool,
+    pub cheats: bool,
     pub hash_limit_mb: u64,
     pub threads: u32,
     pub ui_scale: u32,
@@ -107,6 +111,7 @@ pub struct SettingsPatch {
     pub sticker: Option<String>,
     pub replace_names: Option<bool>,
     pub metadata: Option<bool>,
+    pub cheats: Option<bool>,
     pub hash_limit_mb: Option<u64>,
     pub threads: Option<u32>,
     pub ui_scale: Option<u32>,
@@ -124,6 +129,7 @@ impl Settings {
             sticker: self.sticker.clone(),
             replace_names: self.replace_names,
             metadata: self.metadata,
+            cheats: self.cheats,
             hash_limit_mb: self.hash_limit_mb,
             threads: self.threads,
             ui_scale: self.ui_scale,
@@ -151,6 +157,9 @@ impl Settings {
         }
         if let Some(v) = p.metadata {
             self.metadata = v;
+        }
+        if let Some(v) = p.cheats {
+            self.cheats = v;
         }
         if let Some(v) = p.hash_limit_mb {
             self.hash_limit_mb = v.clamp(16, 4096);
@@ -237,11 +246,13 @@ mod tests {
         assert_eq!(Settings::load(&path).region, "us");
         // written, and read again
         let mut s = Settings { ss_user: "a".into(), last_card_x7: true, ..Default::default() };
-        s.apply(serde_json::from_str(r#"{"threads":99,"uiScale":3,"gamepad":"xbox","sticker":"x"}"#).unwrap());
+        assert!(s.cheats);
+        s.apply(serde_json::from_str(r#"{"threads":99,"uiScale":3,"gamepad":"xbox","sticker":"x","cheats":false}"#).unwrap());
         s.save(&path).unwrap();
         let t = Settings::read(&path).unwrap();
         assert_eq!((t.ss_user.as_str(), t.last_card_x7, t.threads, t.ui_scale), ("a", true, 16, 100));
         assert_eq!((t.gamepad.as_str(), t.sticker.as_str()), ("xbox", "label-box"));
+        assert!(!t.cheats);
         fs::remove_file(&path).unwrap();
     }
 }

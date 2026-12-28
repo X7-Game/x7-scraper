@@ -138,6 +138,7 @@ const SETTING_HELP: Record<string, string> = {
   Stickers: "What to put on a cartridge: its real label, or the front of its box.",
   "Names the games already have": "Keep the names in gamelist.xml, or replace them with ScreenScraper's.",
   "Descriptions and ratings": "Also save each game's description, rating, year and more in gamelist.xml.",
+  Cheats: "Also save each game's cheat codes on the card, in cheats/, named after the game file.",
   "Look inside files up to": "The contents tell exactly which game it is. Larger files go by their name.",
   "Games at the same time": "How many games to scrape at once. Auto keeps to what your account allows.",
   "Gamepad buttons": "Which buttons are A and B: as on the console, or as on an Xbox pad.",
@@ -1096,6 +1097,7 @@ export class App {
     if (similar && !what?.keys) lines.push(`${num(similar)} matched by a similar name: ${similar === 1 ? "it" : "some"} may be the wrong game`);
     const details = `Names and details added for ${num(f.details)} game${f.details === 1 ? "" : "s"}`;
     if (f.details) lines.push(details);
+    if (f.cheats) lines.push(`Cheat files added for ${num(f.cheats)} game${f.cheats === 1 ? "" : "s"}`);
     if (f.kept) lines.push(`${num(f.kept)} kept ${f.kept === 1 ? "its sticker" : "their stickers"}: a source did not answer`);
     if (f.noPicture && what?.gameId && this.lastStatus.get(`${what.folders[0]}/${what.keys?.[0]}`) === OLD_STICKER)
       lines.push(`No source has a picture of ${job?.name}. The sticker you see is still the old one: X can remove it.`);
@@ -1148,7 +1150,7 @@ export class App {
     }
     lines.push(...next);
     if (!lines.length) lines.push("Nothing changed");
-    const title = f.cancelled || f.left ? "Scraping stopped" : f.total === 0 ? "Nothing to scrape" : "Scraping finished";
+    const title = f.cancelled || f.left ? "Scraping stopped" : f.total === 0 && !f.cheats ? "Nothing to scrape" : "Scraping finished";
     return { kind: "message", title, lines, accent };
   }
 
@@ -2099,6 +2101,7 @@ export class App {
       { label: "Stickers", value: pick(STICKERS, s.sticker), cycle: true },
       { label: "Names the games already have", value: s.replaceNames ? "Replace" : "Keep", cycle: true },
       { label: "Descriptions and ratings", value: s.metadata ? "On" : "Off", cycle: true },
+      { label: "Cheats", value: s.cheats ? "On" : "Off", cycle: true },
       { label: "Look inside files up to", value: s.hashLimitMb >= 1024 ? `${s.hashLimitMb / 1024} GB` : `${s.hashLimitMb} MB`, cycle: true },
       { label: "Games at the same time", value: s.threads ? String(s.threads) : `Auto${auto ? ` (${auto})` : ""}`, cycle: true },
       { label: "Interface size", value: s.uiScale ? `${s.uiScale}%` : "Fit window", cycle: true },
@@ -2141,14 +2144,17 @@ export class App {
         patch = { metadata: !s.metadata };
         break;
       case 7:
-        patch = { hashLimitMb: step(HASH_LIMITS, HASH_LIMITS.includes(s.hashLimitMb) ? s.hashLimitMb : 128) };
+        patch = { cheats: !s.cheats };
         break;
       case 8:
-        patch = { threads: step([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.min(8, s.threads)) };
+        patch = { hashLimitMb: step(HASH_LIMITS, HASH_LIMITS.includes(s.hashLimitMb) ? s.hashLimitMb : 128) };
         break;
       case 9:
-        return this.setUiScale(step(UI_SCALES, UI_SCALES.includes(s.uiScale) ? s.uiScale : 100));
+        patch = { threads: step([0, 1, 2, 3, 4, 5, 6, 7, 8], Math.min(8, s.threads)) };
+        break;
       case 10:
+        return this.setUiScale(step(UI_SCALES, UI_SCALES.includes(s.uiScale) ? s.uiScale : 100));
+      case 11:
         patch = { gamepad: step(PADS.map((r) => r[0]), s.gamepad) };
         break;
     }

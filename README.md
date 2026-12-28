@@ -67,7 +67,8 @@ The builds are not signed, so your system warns you the first time:
    games that have no sticker yet, or every game again. Or open a system with
    **A** and scrape it, or one game.
    The first time, the app downloads LaunchBox's database (about 110 MB)
-   before it starts. You can go on using the window while it scrapes.
+   before it starts, and libretro-database's cheat archive (about 40 MB) when
+   *Cheats* is on. You can go on using the window while it scrapes.
 3. Eject the card on the computer and put it back in the console. (Over USB:
    eject the drive on the computer, and the console takes it back.)
 
@@ -131,6 +132,7 @@ What you pick while a scrape runs is done as soon as it is over.
 | Stickers | *Label, then box front* (the default) uses a source's label of the cartridge or disc, or its box front when it has no label that fits, before the next source is asked. *Box front, then label* looks for a box front at every source first. Neo Geo cartridges (`neogeo`) get ScreenScraper's title screen when there is neither. The arcade boards (`mame`, `fbneo`) always get the game's title screen: the label and box pictures of arcade games are photos of the cabinet or flyers. A vertical game's title screen is shown whole, between black bars. A home computer's game with neither label nor box gets its title screen too, cut to the label like a box front. Where the 3D model shows a screen and not a label (a Game & Watch, an Arduboy, a phone: see *Systems*), the sticker is the title screen, then a picture of the game being played, then the box front. With *Label only* no box front is used: a game without a label gets no sticker, or its title screen for a home computer or a Neo Geo. |
 | Names the games already have | *Keep* (the default) keeps the names in `gamelist.xml`, also those you set yourself. *Replace* uses ScreenScraper's names. |
 | Descriptions and ratings | Also write the description, rating, date, developer, publisher, genre and players into `gamelist.xml`. They replace the ones that are there: choose *Off* to keep your own. |
+| Cheats | *On* (the default) also copies each game's cheat files from libretro-database into the card's `cheats/<system>/` folder, named after the game file (see [What the app writes on the card](#what-the-app-writes-on-the-card)). *Off*: the cheats folder is left alone. |
 | Look inside files up to | Larger files (CD images) are matched by name and size only, which is faster. |
 | Games at the same time | How many games to scrape at once. *Auto* is 4, or as many as your account allows when ScreenScraper is the only source. ScreenScraper never gets more requests at a time than your account allows. |
 | Interface size | The size of everything in the window: 100% is the console's own size, up to 200%. The window grows with it. *Fit window* fills the window. Ctrl + and Ctrl − change it too, as does Ctrl with the mouse wheel; Ctrl 0 goes back to 100%. |
@@ -138,12 +140,25 @@ What you pick while a scrape runs is done as soon as it is over.
 
 ## What the app writes on the card
 
-Everything goes into the folder of each system, `X7DATA/roms/<system>/`:
+The stickers and the `gamelist.xml` go into the folder of each system,
+`X7DATA/roms/<system>/`:
 
 | File | |
 |---|---|
 | `media/x7/<game>.x7l` | The sticker: an X7 Game label picture, in the shape of the system's label area and 128 pixels on its long side, in RGB565. |
 | `gamelist.xml` | Each game's name and details. The app adds and updates entries, and leaves everything else as it was. |
+
+The game's cheat file goes into `X7DATA/cheats/<system>/`, where the console
+looks for it: `<game file without its extension>.cht`. Where libretro-database
+has more than one file for a game, they are named after it with the
+cheat-device ending the console knows: `<game> (Action Replay).cht`,
+`<game> (Game Genie).cht`, `<game> (GameShark).cht` and so on. The game's own
+name matters, not libretro's for it: a game called `Super Mario World (Europe).sfc`
+gets `Super Mario World (Europe).cht` from libretro's `Super Mario World (USA).cht`
+when its checksum or serial is that dump (see [How games are matched](#how-games-are-matched)).
+A cheat file that is on the card already is left as it is: the console writes
+the cheats you switch back into it. libretro-database's `(Rumbles)` files are
+not cheats and are never copied.
 
 Before a scrape changes a `gamelist.xml`, the app keeps a copy of it in
 `X7DATA/system/x7-scraper/backup/<system>/`: the first one it ever found
@@ -305,6 +320,15 @@ shows as it is, so the app leaves them alone.
   version reads more from it.
 - *Every game again* also replaces the pictures you chose yourself. A game that
   no source has a picture of keeps the sticker it has.
+- Cheats come from libretro-database's archive of RetroArch's *Update Cheats*
+  (about 40 MB), downloaded the first time you scrape with *Cheats* on, once a
+  month at most. They go in `X7DATA/cheats/<system>/` only; the game files are
+  not touched. A game whose file libretro knows (its checksum or serial in a
+  DAT, as for the pictures) gets the cheats of that dump even when its file is
+  named otherwise. They are copied whenever a scrape runs, also when every
+  game already has its sticker; a game that has its `<game>.cht` already is
+  left alone. Files bigger than *Look inside files up to* go by their name
+  (except PSX and Sega CD discs, which are known by their serial).
 - ScreenScraper limits requests per day and per minute. The app paces itself.
   When the day's quota runs out, or ScreenScraper does not answer, the other
   sources go on without it. Later, **START** offers to get the *Names and
@@ -336,8 +360,9 @@ The app keeps its settings in `settings.json`:
 The free sources' lists and indexes are kept in the app's cache folder
 (Windows: `%LOCALAPPDATA%\game.x7.scraper\`, macOS:
 `~/Library/Caches/game.x7.scraper/`, Linux: `~/.cache/game.x7.scraper/`).
-libretro's lists are refreshed once a week, its DATs and the LaunchBox and
-TheGamesDB indexes once a month. You can delete the folder whenever you like.
+libretro's lists are refreshed once a week; its DATs, its cheats archive and
+the LaunchBox and TheGamesDB indexes once a month. You can delete the folder
+whenever you like.
 
 The settings file holds your ScreenScraper user name and password in plain text. On
 macOS and Linux, only your own account can read it. *Sign out* removes them.
@@ -400,7 +425,7 @@ with a developer certificate), which Apple silicon Macs need to open it.
 |---|---|
 | `src/` | The window (TypeScript, WebGL2): the pages, and a port of the frontend's 3D renderer |
 | `src-tauri/src/` | The back end (Rust): finding cards and games, checksums, ScreenScraper, stickers, `gamelist.xml` |
-| `src-tauri/src/freeart/` | The free picture sources: libretro (with its DATs and the dumps' serials), LaunchBox, TheGamesDB, and the strict title match |
+| `src-tauri/src/freeart/` | The free picture sources: libretro (with its DATs, the dumps' serials and the cheats archive), LaunchBox, TheGamesDB, and the strict title match |
 | `models/` | The frontend's 3D consoles and media |
 
 ## Credits and licences

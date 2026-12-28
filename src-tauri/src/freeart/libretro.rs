@@ -380,7 +380,7 @@ pub struct Session {
     failed_at: Mutex<HashMap<String, Instant>>,
 }
 
-async fn file_state(path: &Path, max_age: Duration) -> (bool, bool) {
+pub(super) async fn file_state(path: &Path, max_age: Duration) -> (bool, bool) {
     let Ok(md) = tokio::fs::metadata(path).await else {
         return (false, false);
     };

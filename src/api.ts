@@ -34,6 +34,8 @@ export interface Settings {
   sticker: "label-box" | "label" | "box-label";
   replaceNames: boolean;
   metadata: boolean;
+  /** copy the games' cheat files from libretro into cheats/<system>/ on the card */
+  cheats: boolean;
   hashLimitMb: number;
   threads: number;
   /** percent of 640x480; 0: fit the window */
@@ -190,6 +192,8 @@ export interface Finished {
   details: number;
   /** left without names and details: ScreenScraper could not be asked */
   noDetails: number;
+  /** games that got new cheat files (cheats/<system>/<game>.cht) */
+  cheats: number;
   /** PICO-8 carts that are their own picture: no sticker made */
   own: number;
   skipped: number;

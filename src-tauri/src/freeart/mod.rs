@@ -21,6 +21,7 @@
 //! "mame", "fbneo", ...), never MainUI's system ids.
 
 pub mod boxart_match;
+pub mod cheats;
 pub mod launchbox;
 pub mod libretro;
 pub mod net;
